@@ -1,4 +1,5 @@
 import "server-only";
+import { appUrl } from "@/lib/app-url";
 import { db } from "@/lib/db";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { hashToken, newToken } from "@/lib/auth/tokens";
@@ -52,7 +53,7 @@ export async function requestPasswordReset(email: string) {
   await db.passwordResetToken.create({
     data: { userId: user.id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + RESET_TTL_MS) },
   });
-  const link = `${process.env.APP_URL ?? "http://localhost:3000"}/reset-password?token=${token}`;
+  const link = `${appUrl()}/reset-password?token=${token}`;
   await sendMail({
     to: user.email,
     subject: "Reset your password for the hanger",

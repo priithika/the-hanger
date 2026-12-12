@@ -70,7 +70,7 @@ Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-so
 4. **Photos.** Create a **private** Blob store in Vercel (Storage > Blob) and connect it to the project, which adds `BLOB_READ_WRITE_TOKEN`. Photos are never public: the browser only ever sees `/api/files/...`, which checks the account before streaming the file.
 5. **Vercel environment variables:**
    - `DATABASE_URL` (pooler URL above, marked Sensitive)
-   - `APP_URL` (the production URL, used in reset emails)
+   - `APP_URL` (only for a custom domain; on Vercel it defaults to the project's production domain, used in reset emails)
    - `STORAGE_DRIVER=vercel-blob` (`BLOB_READ_WRITE_TOKEN` comes from the store connection)
    - `RESEND_API_KEY`, `MAIL_FROM` (password reset emails)
    - `ANTHROPIC_API_KEY` (optional, enables AI suggestions)

@@ -1,15 +1,10 @@
 import type { Metadata, Viewport } from "next";
+import { appUrl } from "@/lib/app-url";
 import { nunito, pacifico } from "./fonts";
 import "./globals.css";
 
-const siteUrl =
-  process.env.APP_URL ||
-  (process.env.VERCEL_PROJECT_PRODUCTION_URL
-    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-    : "http://localhost:3000");
-
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(appUrl()),
   title: { default: "the hanger", template: "%s · the hanger" },
   description: "Your wardrobe, beautifully digitised. Two closets, one home.",
   appleWebApp: { capable: true, title: "the hanger", statusBarStyle: "default" },
