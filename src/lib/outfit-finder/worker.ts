@@ -5,7 +5,7 @@
  * device. Running here keeps the page responsive while the model works.
  */
 import * as ort from "onnxruntime-web/wasm";
-import { MODEL_INPUT, findGarments, garmentColour, labelsFromLogits, toInputTensor } from "../garments";
+import { MODEL_INPUT, findGarments, garmentColour, joinGarments, labelsFromLogits, toInputTensor } from "../garments";
 import { fakeLabels } from "./fake";
 import model from "./model.json";
 import type { FoundGarment, FromWorker, ToWorker } from "./protocol";
@@ -151,7 +151,7 @@ scope.addEventListener("message", async (e) => {
     try {
       const work = new Uint8ClampedArray(msg.work);
       const labels = await labelPhoto(msg, work);
-      const garments: FoundGarment[] = findGarments(labels, msg.width, msg.height).map((g) => ({
+      const garments: FoundGarment[] = joinGarments(findGarments(labels, msg.width, msg.height), work, msg.width).map((g) => ({
         ...g,
         colour: garmentColour(work, msg.width, g),
       }));

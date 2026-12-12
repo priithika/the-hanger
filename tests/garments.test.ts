@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  colourName, fillSmallHoles, findGarments, garmentColour, garmentForItem, labelsFromLogits, pieceDetails, rgbToLab,
-  toInputTensor, trimSlivers, type Garment,
+  colourName, fillSmallHoles, findGarments, garmentColour, garmentForItem, joinGarments, labelsFromLogits, pieceDetails,
+  rgbToLab, toInputTensor, trimSlivers, type Garment,
 } from "@/lib/garments";
 import { fakeLabels } from "@/lib/outfit-finder/fake";
 
 // Model labels used below.
-const BG = 0, TOP = 4, SKIRT = 5, DRESS = 7, LSHOE = 9, RSHOE = 10, FACE = 11, BAG = 16;
+const BG = 0, TOP = 4, SKIRT = 5, PANTS = 6, DRESS = 7, BELT = 8, LSHOE = 9, RSHOE = 10, FACE = 11, BAG = 16;
 
 function labelMap(w: number, h: number) {
   const map = new Uint8Array(w * h);
@@ -18,6 +18,7 @@ function labelMap(w: number, h: number) {
 
 const maskAt = (g: Garment, x: number, y: number) => g.mask[(y - g.box.y) * g.box.w + (x - g.box.x)];
 const byKind = (gs: Garment[], kind: Garment["kind"]) => gs.find((g) => g.kind === kind);
+type Rgb = [number, number, number];
 
 /** A person: face, top, skirt, two shoes. 100 x 160. */
 function person() {
@@ -177,6 +178,9 @@ describe("which piece a saved item is", () => {
   it("matches by category and type", () => {
     expect(garmentForItem(found, "TOPS")?.kind).toBe("top");
     expect(garmentForItem(found, "OUTERWEAR")?.kind).toBe("top");
+    const withCoat = [g("coat", 20, 20, 60, 80), ...found.slice(2)];
+    expect(garmentForItem(withCoat, "OUTERWEAR")?.kind).toBe("coat");
+    expect(garmentForItem(withCoat, "TOPS")?.kind).toBe("coat");
     expect(garmentForItem(found, "BOTTOMS", "Jeans")?.kind).toBe("trousers");
     expect(garmentForItem(found, "FOOTWEAR")?.kind).toBe("shoes");
     expect(garmentForItem(found, "ACCESSORIES", "Tote bag")?.kind).toBe("bag");
@@ -188,6 +192,78 @@ describe("which piece a saved item is", () => {
     expect(dress.kind).toBe("dress");
     expect(dress.box).toEqual({ x: 20, y: 20, w: 60, h: 50 });
     expect(dress.area).toBe(60 * 40 + 10 * 10);
+  });
+});
+
+describe("joining parts of one garment", () => {
+  const NAVY: Rgb = [0x1f, 0x2a, 0x44];
+  const NAVY_SHADE: Rgb = [0x18, 0x21, 0x37]; // the same navy in shadow
+  const BEIGE: Rgb = [0xd9, 0xc4, 0xa3];
+  const BURGUNDY: Rgb = [0x6d, 0x1f, 0x33];
+  const TAN: Rgb = [0x8a, 0x5a, 0x30];
+
+  /** A label map and a photo painted to match it, 100 x 160 on white. */
+  function scene() {
+    const w = 100, h = 160;
+    const { map, paint } = labelMap(w, h);
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    const both = (x0: number, y0: number, x1: number, y1: number, label: number, colour: Rgb) => {
+      paint(x0, y0, x1, y1, label);
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) rgba.set(colour, (y * w + x) * 4);
+    };
+    both(40, 5, 60, 25, FACE, [224, 180, 154]);
+    both(35, 145, 45, 155, LSHOE, [20, 20, 20]);
+    both(55, 145, 65, 155, RSHOE, [20, 20, 20]);
+    return { map, rgba, both, w, h };
+  }
+  const run = ({ map, rgba, w, h }: ReturnType<typeof scene>) => joinGarments(findGarments(map, w, h), rgba, w);
+
+  it("makes one coat of a top over a dress and a skirt in one colour, when trousers are worn too", () => {
+    const s = scene();
+    s.both(25, 25, 75, 70, TOP, NAVY);
+    s.both(28, 70, 62, 100, DRESS, NAVY_SHADE);
+    s.both(62, 70, 72, 100, SKIRT, NAVY_SHADE);
+    s.both(35, 100, 65, 145, PANTS, BURGUNDY);
+    const found = run(s);
+    expect(found.map((g) => g.kind)).toEqual(["coat", "trousers", "shoes"]);
+    const coat = found[0];
+    expect(coat.box).toEqual({ x: 25, y: 25, w: 50, h: 75 });
+    expect(coat.area).toBe(50 * 45 + 34 * 30 + 10 * 30);
+    expect(pieceDetails("coat", "Navy")).toEqual({ name: "Navy coat", category: "OUTERWEAR", subcategory: "Coat" });
+  });
+
+  it("makes one dress of a top over a dress in one colour when no trousers are worn", () => {
+    const s = scene();
+    s.both(25, 25, 75, 70, TOP, NAVY);
+    s.both(28, 70, 72, 120, DRESS, NAVY_SHADE);
+    expect(run(s).map((g) => g.kind)).toEqual(["dress", "shoes"]);
+  });
+
+  it("sees through a belt between the parts", () => {
+    const s = scene();
+    s.both(25, 25, 75, 66, TOP, NAVY);
+    s.both(28, 66, 72, 72, BELT, TAN);
+    s.both(28, 72, 72, 120, DRESS, NAVY_SHADE);
+    expect(run(s).map((g) => g.kind)).toEqual(["dress", "shoes", "belt"]);
+  });
+
+  it("keeps different colours apart, and a top and skirt in one colour (maybe a set)", () => {
+    const twoColours = scene();
+    twoColours.both(25, 25, 75, 70, TOP, NAVY);
+    twoColours.both(28, 70, 72, 120, DRESS, BEIGE);
+    expect(run(twoColours).map((g) => g.kind)).toEqual(["top", "dress", "shoes"]);
+
+    const set = scene();
+    set.both(25, 25, 75, 70, TOP, NAVY);
+    set.both(28, 70, 72, 120, SKIRT, NAVY_SHADE);
+    expect(run(set).map((g) => g.kind)).toEqual(["top", "skirt", "shoes"]);
+  });
+
+  it("keeps parts apart that don't meet", () => {
+    const s = scene();
+    s.both(25, 25, 75, 60, TOP, NAVY);
+    s.both(28, 80, 72, 120, DRESS, NAVY_SHADE); // 20 px of background between them
+    expect(run(s).map((g) => g.kind)).toEqual(["top", "dress", "shoes"]);
   });
 });
 

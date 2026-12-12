@@ -21,7 +21,7 @@ export const MODEL_INPUT = 512;
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 
-export type Kind = "top" | "dress" | "skirt" | "trousers" | "shoes" | "bag" | "hat" | "scarf" | "belt" | "sunglasses";
+export type Kind = "coat" | "top" | "dress" | "skirt" | "trousers" | "shoes" | "bag" | "hat" | "scarf" | "belt" | "sunglasses";
 
 type KindInfo = {
   labels: readonly number[];
@@ -39,6 +39,8 @@ type KindInfo = {
 };
 
 export const KINDS: Record<Kind, KindInfo> = {
+  // No label of its own: parts the model calls top, dress or skirt (see joinGarments).
+  coat: { labels: [], category: "OUTERWEAR", subcategory: "Coat", noun: "coat", minShare: 0.03 },
   top: { labels: [4], category: "TOPS", subcategory: "", noun: "top", minShare: 0.03 },
   dress: { labels: [7], category: "DRESSES", subcategory: "", noun: "dress", minShare: 0.03 },
   skirt: { labels: [5], category: "BOTTOMS", subcategory: "Skirt", noun: "skirt", minShare: 0.02 },
@@ -52,7 +54,7 @@ export const KINDS: Record<Kind, KindInfo> = {
 };
 
 /** Most prominent first: the order pieces are offered in. */
-export const KIND_ORDER: readonly Kind[] = ["top", "dress", "skirt", "trousers", "shoes", "bag", "hat", "scarf", "belt", "sunglasses"];
+export const KIND_ORDER: readonly Kind[] = ["coat", "top", "dress", "skirt", "trousers", "shoes", "bag", "hat", "scarf", "belt", "sunglasses"];
 
 /** A rectangle in pixels. */
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -399,6 +401,95 @@ export function mergeGarments(kind: Kind, parts: Garment[]): Garment {
   return { kind, box, mask, area };
 }
 
+/** Kinds the model gives to parts of one long garment: a coat's body and its skirt-like lower half. */
+const PARTS_OF_ONE: readonly Kind[] = ["top", "dress", "skirt"];
+/** Largest colourDistance between parts of one garment (the same fabric in light and shade). */
+const SAME_COLOUR = 12;
+
+/**
+ * Joins pieces that are really one garment. The model has no label for coats:
+ * a long coat comes back as a top over a dress or a skirt, all in the coat's
+ * colour. Parts of one colour that meet along a good stretch become one piece:
+ * a coat when trousers are worn too, else a dress. A top and a skirt in one
+ * colour with no dress part may be a set, so they stay apart. `rgba` is the
+ * photo at the label map's size.
+ */
+export function joinGarments(garments: Garment[], rgba: Uint8ClampedArray | Uint8Array, width: number): Garment[] {
+  const parts = garments.filter((g) => PARTS_OF_ONE.includes(g.kind));
+  if (parts.length < 2) return garments;
+  const height = rgba.length / 4 / width;
+  const r = Math.max(2, Math.round(Math.min(width, height) / 150));
+  const colours = parts.map((g) => mainColour(rgba, width, g));
+  // A belt between the parts (a belted coat or dress) counts as part of the upper one.
+  const belt = garments.find((g) => g.kind === "belt");
+  const bridge = (g: Garment) => (belt && sharedBorder(g, belt, r) >= 0.25 * belt.box.w ? belt : undefined);
+
+  const parent = parts.map((_, i) => i);
+  const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  for (let i = 0; i < parts.length; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      if (colourDistance(colours[i], colours[j]) > SAME_COLOUR) continue;
+      const border = Math.max(sharedBorder(parts[i], parts[j], r, bridge(parts[i])), sharedBorder(parts[j], parts[i], r, bridge(parts[j])));
+      if (border < 0.4 * Math.min(parts[i].box.w, parts[j].box.w)) continue;
+      parent[root(j)] = root(i);
+    }
+  }
+
+  const trousers = garments.some((g) => g.kind === "trousers");
+  const groups = new Map<number, Garment[]>();
+  parts.forEach((g, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), g]));
+  const joined: Garment[] = [];
+  const used = new Set<Garment>();
+  groups.forEach((group) => {
+    if (group.length < 2) return;
+    const kind: Kind | null = trousers ? "coat" : group.some((g) => g.kind === "dress") ? "dress" : null;
+    if (!kind) return;
+    group.forEach((g) => used.add(g));
+    joined.push(mergeGarments(kind, group));
+  });
+  if (!joined.length) return garments;
+  return [...joined, ...garments.filter((g) => !used.has(g))].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+}
+
+/**
+ * About how long a border two pieces share is, in pixels: b's pixels within
+ * r of a, per pixel of r (0 when they don't meet). A bridge piece (a belt
+ * between them) counts as part of a.
+ */
+export function sharedBorder(a: Garment, b: Garment, r: number, bridge?: Garment): number {
+  const ax1 = a.box.x + a.box.w;
+  const ay1 = a.box.y + a.box.h;
+  const bx1 = b.box.x + b.box.w;
+  const by1 = b.box.y + b.box.h;
+  const x0 = Math.min(a.box.x, b.box.x);
+  const y0 = Math.min(a.box.y, b.box.y);
+  const w = Math.max(ax1, bx1) - x0;
+  const h = Math.max(ay1, by1) - y0;
+  const gapX = Math.max(a.box.x - bx1, b.box.x - ax1);
+  const gapY = Math.max(a.box.y - by1, b.box.y - ay1);
+  if (!bridge && (gapX > r || gapY > r)) return 0;
+  const inA = new Uint8Array(w * h);
+  const paste = (g: Garment) => {
+    for (let y = 0; y < g.box.h; y++) {
+      const ty = g.box.y - y0 + y;
+      if (ty < 0 || ty >= h) continue;
+      for (let x = 0; x < g.box.w; x++) {
+        const tx = g.box.x - x0 + x;
+        if (tx >= 0 && tx < w && g.mask[y * g.box.w + x]) inA[ty * w + tx] = 1;
+      }
+    }
+  };
+  paste(a);
+  if (bridge) paste(bridge);
+  const near = boxSums(inA, w, h, r);
+  let count = 0;
+  for (let y = 0; y < b.box.h; y++) {
+    const row = (b.box.y - y0 + y) * w + b.box.x - x0;
+    for (let x = 0; x < b.box.w; x++) if (b.mask[y * b.box.w + x] && near[row + x] > 0.5) count++;
+  }
+  return count / r;
+}
+
 /**
  * The piece that a saved item most likely is, among the pieces found in one of
  * its photos (for "Make product photo" on the item page).
@@ -410,11 +501,12 @@ export function garmentForItem(garments: Garment[], category: Category, subcateg
   const sub = subcategory.toLowerCase();
   switch (category) {
     case "TOPS":
+      return of("top") ?? of("coat") ?? largest(["dress"]);
     case "OUTERWEAR":
-      return of("top") ?? largest(["dress"]);
+      return of("coat") ?? of("top") ?? largest(["dress"]);
     case "DRESSES": {
       const parts = (["dress", "top", "skirt"] as Kind[]).map(of).filter((g): g is Garment => !!g);
-      if (!parts.length) return null;
+      if (!parts.length) return of("coat") ?? null;
       const dress = of("dress");
       const total = parts.reduce((s, g) => s + g.area, 0);
       return dress && dress.area >= 0.6 * total ? dress : mergeGarments("dress", parts);
@@ -493,7 +585,7 @@ function boxSums(mask: Uint8Array, w: number, h: number, r: number): Float32Arra
 // ---------------------------------------------------------------------------
 // Colour names
 
-type Lab = [number, number, number];
+export type Lab = [number, number, number];
 
 /** Plain colour names for clothes (British spelling), with a typical sRGB shade of each. */
 const PALETTE: [string, string][] = [
@@ -559,6 +651,39 @@ export type ColourGuess = { name: string; hex: string };
  * label map's size.
  */
 export function garmentColour(rgba: Uint8ClampedArray | Uint8Array, width: number, g: Garment): ColourGuess {
+  const shades = colourGroups(rgba, width, g);
+  if (!shades) return { name: "", hex: "#000000" };
+  const { clusters, samples, rgbs } = shades;
+  const meanHex = (members: number[]) => {
+    const sum = [0, 0, 0];
+    members.forEach((i) => rgbs[i].forEach((v, c) => (sum[c] += v)));
+    return "#" + sum.map((v) => Math.round(v / members.length).toString(16).padStart(2, "0")).join("");
+  };
+  const [first, second] = clusters;
+  const name1 = colourName(first.centre);
+  let name = name1;
+  if (second && second.members.length >= 0.3 * samples.length) {
+    const dL = Math.abs(first.centre[0] - second.centre[0]);
+    const dAB = Math.hypot(first.centre[1] - second.centre[1], first.centre[2] - second.centre[2]);
+    const name2 = colourName(second.centre);
+    if ((dAB >= 30 || dL >= 45) && name2 !== name1) name = `${name1} & ${name2.toLowerCase()}`;
+  }
+  return { name, hex: meanHex(first.members) };
+}
+
+/** A piece's main colour (its biggest group of shades), in Lab. */
+function mainColour(rgba: Uint8ClampedArray | Uint8Array, width: number, g: Garment): Lab | null {
+  return colourGroups(rgba, width, g)?.clusters[0].centre ?? null;
+}
+
+/** How different two colours look. Lightness counts half: the same fabric is lighter in the light. */
+export function colourDistance(a: Lab | null, b: Lab | null): number {
+  if (!a || !b) return Infinity;
+  return Math.hypot(0.5 * (a[0] - b[0]), a[1] - b[1], a[2] - b[2]);
+}
+
+/** Samples a piece away from its edges and groups the samples into up to three shades, biggest first. */
+function colourGroups(rgba: Uint8ClampedArray | Uint8Array, width: number, g: Garment) {
   const inner = erode(g.mask, g.box.w, g.box.h, 2);
   let count = 0;
   for (let i = 0; i < inner.length; i++) count += inner[i];
@@ -578,25 +703,11 @@ export function garmentColour(rgba: Uint8ClampedArray | Uint8Array, width: numbe
       samples.push(rgbToLab(rgba[p], rgba[p + 1], rgba[p + 2]));
     }
   }
-  if (!samples.length) return { name: "", hex: "#000000" };
+  if (!samples.length) return null;
 
   const clusters = kmeans(samples, Math.min(3, samples.length));
   clusters.sort((a, b) => b.members.length - a.members.length);
-  const meanHex = (members: number[]) => {
-    const sum = [0, 0, 0];
-    members.forEach((i) => rgbs[i].forEach((v, c) => (sum[c] += v)));
-    return "#" + sum.map((v) => Math.round(v / members.length).toString(16).padStart(2, "0")).join("");
-  };
-  const [first, second] = clusters;
-  const name1 = colourName(first.centre);
-  let name = name1;
-  if (second && second.members.length >= 0.3 * samples.length) {
-    const dL = Math.abs(first.centre[0] - second.centre[0]);
-    const dAB = Math.hypot(first.centre[1] - second.centre[1], first.centre[2] - second.centre[2]);
-    const name2 = colourName(second.centre);
-    if ((dAB >= 30 || dL >= 45) && name2 !== name1) name = `${name1} & ${name2.toLowerCase()}`;
-  }
-  return { name, hex: meanHex(first.members) };
+  return { clusters, samples, rgbs };
 }
 
 function kmeans(points: Lab[], k: number): { centre: Lab; members: number[] }[] {
