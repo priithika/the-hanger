@@ -16,6 +16,9 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // libheif (WASM) decodes HEIC photos on the server; load it with Node's own
+  // require instead of bundling the 2 MB Emscripten module.
+  serverExternalPackages: ["heic-decode", "libheif-js"],
   poweredByHeader: false,
   async headers() {
     return [

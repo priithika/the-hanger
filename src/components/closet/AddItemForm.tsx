@@ -5,7 +5,7 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/Button";
 import { FormMessage } from "@/components/ui/Field";
 import { IconSparkle } from "@/components/ui/icons";
-import { compressImage } from "@/lib/compress";
+import { MAX_REQUEST_BYTES, compressImage, totalBytes } from "@/lib/compress";
 import { createItemAction } from "@/app/closet/[slug]/items/actions";
 import { analyzePhotoAction } from "@/app/closet/[slug]/ai-actions";
 import type { Suggestion } from "@/server/ai";
@@ -31,7 +31,9 @@ export function AddItemForm({ slug, aiEnabled }: { slug: string; aiEnabled: bool
     setCompressing(true);
     setError(undefined);
     const room = MAX - photos.length;
-    const picked = await Promise.all(files.slice(0, room).map((f) => compressImage(f)));
+    // One at a time: decoding several full-size HEIC photos at once can exhaust a phone's memory.
+    const picked: File[] = [];
+    for (const f of files.slice(0, room)) picked.push(await compressImage(f));
     const next = picked.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
     setPhotos((p) => [...p, ...next]);
     setPrimary((p) => p ?? next[0]?.id ?? null);
@@ -81,12 +83,20 @@ export function AddItemForm({ slug, aiEnabled }: { slug: string; aiEnabled: bool
     setError(undefined);
     if (!photos.length) return setError("Add at least one photo.");
     if (!values.name.trim()) return setError("Give it a name.");
+    if (totalBytes(photos.map((p) => p.file)) > MAX_REQUEST_BYTES) {
+      return setError("These photos are too big to save together. Remove a few, save, then add the rest from the item page.");
+    }
     startSave(async () => {
       const fd = new FormData();
       Object.entries(values).forEach(([k, v]) => fd.append(k, v));
       photos.forEach((p) => fd.append("photos", p.file));
       fd.append("primary", String(Math.max(0, photos.findIndex((p) => p.id === primary))));
-      const res = await createItemAction(slug, fd);
+      let res: Awaited<ReturnType<typeof createItemAction>>;
+      try {
+        res = await createItemAction(slug, fd);
+      } catch {
+        return setError("Couldn't save just now. Check your connection and try again.");
+      }
       if (res.error) return setError(res.error);
       router.push(`/closet/${slug}/items/${res.id}?added=1`);
     });
@@ -94,7 +104,10 @@ export function AddItemForm({ slug, aiEnabled }: { slug: string; aiEnabled: bool
 
   return (
     <div className="space-y-8">
-      <PhotoPicker photos={photos} primary={primary} onAdd={add} onRemove={remove} onPrimary={setPrimary} max={MAX} busy={compressing} />
+      <div>
+        <PhotoPicker photos={photos} primary={primary} onAdd={add} onRemove={remove} onPrimary={setPrimary} max={MAX} busy={compressing} />
+        {compressing && <p className="mt-2 text-[13px] text-muted" role="status">Preparing photos…</p>}
+      </div>
 
       {aiEnabled && photos.length > 0 && (
         <div className="rounded-[var(--radius-card)] bg-white p-4 shadow-soft">

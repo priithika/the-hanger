@@ -9,7 +9,7 @@ import { FormMessage } from "@/components/ui/Field";
 import { Toast } from "@/components/ui/Toast";
 import { IconBack, IconImage, IconStar, IconTrash } from "@/components/ui/icons";
 import { categoryLabel } from "@/lib/catalog";
-import { compressImage } from "@/lib/compress";
+import { MAX_REQUEST_BYTES, compressImage, totalBytes } from "@/lib/compress";
 import { fileUrl } from "@/lib/storage/url";
 import { cn } from "@/lib/cn";
 import type { Category } from "@/generated/prisma/enums";
@@ -43,7 +43,12 @@ export function ItemDetail({ slug, item, justAdded }: { slug: string; item: Deta
   const run = (fn: () => Promise<{ error?: string }>, success?: string) =>
     start(async () => {
       setError(undefined);
-      const res = await fn();
+      let res: { error?: string };
+      try {
+        res = await fn();
+      } catch {
+        return setError("Couldn't save just now. Check your connection and try again.");
+      }
       if (res.error) return setError(res.error);
       if (success) setToast(success);
       router.refresh();
@@ -106,8 +111,16 @@ export function ItemDetail({ slug, item, justAdded }: { slug: string; item: Deta
               const files = Array.from(e.target.files ?? []);
               e.target.value = "";
               if (!files.length) return;
+              setError(undefined);
+              setToast("Preparing photos…");
+              const ready: File[] = [];
+              for (const f of files) ready.push(await compressImage(f));
+              setToast(undefined);
+              if (totalBytes(ready) > MAX_REQUEST_BYTES) {
+                return setError("Those photos are too big to add together. Try fewer at a time.");
+              }
               const fd = new FormData();
-              (await Promise.all(files.map((f) => compressImage(f)))).forEach((f) => fd.append("photos", f));
+              ready.forEach((f) => fd.append("photos", f));
               run(() => addImagesAction(slug, item.id, fd), files.length === 1 ? "Photo added" : "Photos added");
             }} />
           </div>
