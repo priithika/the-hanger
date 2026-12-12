@@ -51,6 +51,9 @@ export function friendlyAiError(scope: string, status: number | undefined, detai
   if (status === 402 || /insufficient (funds|credit|balance)|out of credits|credits? (exhausted|depleted)/i.test(text)) {
     return "Out of AI credits. Top up in Vercel under AI Gateway, then try again.";
   }
+  if (/customer_verification_required|add a credit card/i.test(text)) {
+    return "AI needs one setup step: add a card in Vercel under AI Gateway to unlock its free credit.";
+  }
   switch (status) {
     case 401:
     case 403:

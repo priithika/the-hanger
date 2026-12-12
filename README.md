@@ -80,6 +80,8 @@ Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-so
 
 On Vercel, AI goes through **Vercel AI Gateway** and authenticates with the deployment's own OIDC token, so no AI key is stored anywhere. Usage is billed to the team's AI Gateway credits (Vercel > AI Gateway). Roughly: finding the pieces in a photo or suggesting details is about $0.01-0.02 (Claude Opus 5.5), and each product photo is about $0.07 (`google/gemini-3.1-flash-image`).
 
+AI Gateway won't spend anything, even its free monthly credit, until the team has a card on file (Vercel > AI Gateway > add card). Until then AI requests fail with `customer_verification_required` and the app says so. The free credit covers only Vercel's "Free Tier eligible" models; for any other model, buy AI Gateway credits.
+
 | Variable | Effect |
 |---|---|
 | `AI_TEXT_MODEL` | Gateway model for suggestions and finding pieces (default `anthropic/claude-opus-5-5`) |
