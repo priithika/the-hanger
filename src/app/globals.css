@@ -1,26 +1,91 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* ---------- The Hanger design tokens ---------- */
+@theme {
+  --color-burgundy: #76243b;
+  --color-burgundy-deep: #5e1c2f;
+  --color-ivory: #fff8f2;
+  --color-ivory-deep: #f7ede4;
+  --color-blush: #f1cfd1;
+  --color-blush-soft: #f8e4e5;
+  --color-rose: #d9b2b7;
+  --color-ink: #35272a;
+  --color-muted: #927d80;
+  --color-line: #ecdfd8;
+  --color-danger: #b3261e;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --font-sans: var(--font-nunito), ui-rounded, system-ui, sans-serif;
+  --font-script: var(--font-pacifico), cursive;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+  --radius-card: 1.25rem;
+  --shadow-soft: 0 1px 2px rgb(53 39 42 / 0.04), 0 8px 24px -12px rgb(53 39 42 / 0.12);
+  --shadow-lift: 0 2px 4px rgb(53 39 42 / 0.06), 0 18px 40px -16px rgb(53 39 42 / 0.22);
+
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-fade-up: fade-up 0.45s var(--ease-soft) both;
+  --animate-fade-in: fade-in 0.3s ease-out both;
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
 }
 
+/* Closet theming: components read --accent / --accent-soft so HIS and HER
+   feel like the same app with a different mood. */
+:root,
+[data-closet="his"] {
+  --accent: var(--color-burgundy);
+  --accent-ink: var(--color-ivory);
+  --accent-soft: var(--color-ivory-deep);
+  --closet-bg: var(--color-ivory);
+}
+[data-closet="her"] {
+  --accent: var(--color-burgundy);
+  --accent-ink: var(--color-ivory);
+  --accent-soft: var(--color-blush-soft);
+  --closet-bg: #fff5f4;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--closet-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01";
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--color-blush);
+  color: var(--color-burgundy);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-burgundy);
+  outline-offset: 2px;
+}
+
+@utility pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

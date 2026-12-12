@@ -1,0 +1,207 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useRef, useState, useTransition } from "react";
+import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/Dialog";
+import { FormMessage } from "@/components/ui/Field";
+import { Toast } from "@/components/ui/Toast";
+import { IconBack, IconImage, IconStar, IconTrash } from "@/components/ui/icons";
+import { categoryLabel } from "@/lib/catalog";
+import { compressImage } from "@/lib/compress";
+import { fileUrl } from "@/lib/storage/url";
+import { cn } from "@/lib/cn";
+import type { Category } from "@/generated/prisma/enums";
+import {
+  addImagesAction, archiveAction, deleteItemAction, removeImageAction, setPrimaryAction, updateItemAction,
+} from "@/app/closet/[slug]/items/actions";
+import { ItemFields, type ItemValues } from "./ItemFields";
+
+type Img = { id: string; key: string; thumbKey: string; isPrimary: boolean };
+export type DetailItem = ItemValues & {
+  id: string;
+  archived: boolean;
+  createdAt: string;
+  outfitCount: number;
+  images: Img[];
+};
+
+export function ItemDetail({ slug, item, justAdded }: { slug: string; item: DetailItem; justAdded?: boolean }) {
+  const router = useRouter();
+  const [active, setActive] = useState(item.images.find((i) => i.isPrimary)?.id ?? item.images[0]?.id);
+  const [editing, setEditing] = useState(false);
+  const [values, setValues] = useState<ItemValues>(item);
+  const [error, setError] = useState<string>();
+  const [toast, setToast] = useState<string | undefined>(justAdded ? "Added to your closet" : undefined);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pending, start] = useTransition();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const base = `/closet/${slug}`;
+  const current = item.images.find((i) => i.id === active) ?? item.images[0];
+
+  const run = (fn: () => Promise<{ error?: string }>, success?: string) =>
+    start(async () => {
+      setError(undefined);
+      const res = await fn();
+      if (res.error) return setError(res.error);
+      if (success) setToast(success);
+      router.refresh();
+    });
+
+  const details: [string, string][] = (
+    [
+      ["Category", categoryLabel(item.category as Category)],
+      ["Type", item.subcategory],
+      ["Colour", item.colour],
+      ["Brand", item.brand],
+      ["Size", item.size],
+      ["Season", item.season],
+      ["Occasion", item.occasion],
+      ["Style", item.style],
+    ] as [string, string][]
+  ).filter(([, v]) => v);
+
+  return (
+    <main className="pt-safe mx-auto max-w-5xl px-4 md:px-6">
+      <div className="flex items-center justify-between pt-4 md:pt-8">
+        <Link href={item.archived ? `${base}/archive` : base} aria-label="Back"
+          className="-ml-2 grid size-10 place-items-center rounded-full text-burgundy hover:bg-[var(--accent-soft)]">
+          <IconBack className="size-6" />
+        </Link>
+        {!editing && (
+          <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>Edit</Button>
+        )}
+      </div>
+
+      <div className="mt-2 grid gap-8 md:grid-cols-[1.1fr_1fr] md:gap-12">
+        {/* photos */}
+        <section>
+          <div className="relative aspect-square overflow-hidden rounded-[28px] bg-white shadow-soft md:aspect-[4/5]">
+            {current && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={current.id} src={fileUrl(current.key)} alt={item.name} className="absolute inset-0 size-full animate-fade-in object-contain p-4" />
+            )}
+            {item.archived && (
+              <span className="absolute left-4 top-4 rounded-full bg-ink/80 px-3 py-1 text-xs font-semibold text-ivory">Archived</span>
+            )}
+          </div>
+          <div className="no-scrollbar -mx-1 mt-3 flex gap-2 overflow-x-auto p-1">
+            {item.images.map((img) => (
+              <button key={img.id} type="button" onClick={() => setActive(img.id)} aria-label="Show photo"
+                className={cn("relative size-16 shrink-0 overflow-hidden rounded-xl bg-white ring-1 ring-line",
+                  img.id === current?.id && "ring-2 ring-burgundy")}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={fileUrl(img.thumbKey)} alt="" className="size-full object-contain p-1" />
+                {img.isPrimary && <IconStar filled className="absolute right-1 top-1 size-3.5 text-burgundy" />}
+              </button>
+            ))}
+            {item.images.length < 8 && (
+              <button type="button" onClick={() => fileInput.current?.click()} disabled={pending} aria-label="Add photos"
+                className="grid size-16 shrink-0 place-items-center rounded-xl bg-[var(--accent-soft)] text-burgundy ring-1 ring-line">
+                <IconImage className="size-6" />
+              </button>
+            )}
+            <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={async (e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              if (!files.length) return;
+              const fd = new FormData();
+              (await Promise.all(files.map((f) => compressImage(f)))).forEach((f) => fd.append("photos", f));
+              run(() => addImagesAction(slug, item.id, fd), files.length === 1 ? "Photo added" : "Photos added");
+            }} />
+          </div>
+          {current && item.images.length > 1 && (
+            <div className="mt-3 flex gap-2">
+              {!current.isPrimary && (
+                <Button size="sm" variant="soft" disabled={pending} onClick={() => run(() => setPrimaryAction(slug, item.id, current.id), "Main photo updated")}>
+                  <IconStar className="size-4" /> Make main photo
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => removeImageAction(slug, item.id, current.id), "Photo removed")}>
+                Remove photo
+              </Button>
+            </div>
+          )}
+        </section>
+
+        {/* details */}
+        <section className="pb-8">
+          {editing ? (
+            <div className="space-y-6">
+              <ItemFields values={values} onChange={setValues} />
+              <FormMessage>{error}</FormMessage>
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={() => { setValues(item); setEditing(false); setError(undefined); }}>Cancel</Button>
+                <Button className="flex-1" loading={pending} onClick={() => start(async () => {
+                  const fd = new FormData();
+                  Object.entries(values).forEach(([k, v]) => fd.append(k, v));
+                  const res = await updateItemAction(slug, item.id, fd);
+                  if (res.error) return setError(res.error);
+                  setEditing(false);
+                  setToast("Saved");
+                  router.refresh();
+                })}>Save changes</Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="text-[12px] font-bold uppercase tracking-[0.2em] text-muted">{categoryLabel(item.category as Category)}</p>
+              <h1 className="mt-1 text-[28px] font-bold leading-tight text-ink">{item.name}</h1>
+              {item.brand && <p className="mt-1 text-[17px] text-muted">{item.brand}</p>}
+
+              <dl className="mt-6 grid grid-cols-2 gap-x-4 gap-y-4 rounded-[var(--radius-card)] bg-white p-5 shadow-soft">
+                {details.map(([k, v]) => (
+                  <div key={k}>
+                    <dt className="text-[12px] font-semibold text-muted">{k}</dt>
+                    <dd className="text-[15px] text-ink">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              {item.description && <p className="mt-5 whitespace-pre-line text-[15px] leading-relaxed text-ink/85">{item.description}</p>}
+              <p className="mt-5 text-[13px] text-muted">
+                Added {new Date(item.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}
+                {item.outfitCount > 0 && ` · in ${item.outfitCount} ${item.outfitCount === 1 ? "outfit" : "outfits"}`}
+              </p>
+
+              <FormMessage>{error}</FormMessage>
+
+              <div className="mt-8 flex flex-wrap gap-2">
+                {!item.archived && (
+                  <Link href={`${base}/studio?add=${item.id}`}
+                    className="inline-flex h-11 items-center rounded-full bg-burgundy px-5 text-[15px] font-semibold text-ivory shadow-soft">
+                    Style it
+                  </Link>
+                )}
+                <Button variant="secondary" disabled={pending}
+                  onClick={() => run(() => archiveAction(slug, item.id, !item.archived), item.archived ? "Restored to your closet" : "Archived")}>
+                  {item.archived ? "Restore" : "Archive"}
+                </Button>
+                <Button variant="ghost" className="text-danger" onClick={() => setConfirmDelete(true)}>
+                  <IconTrash className="size-4" /> Delete
+                </Button>
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title={`Delete "${item.name}"?`}
+        body={item.outfitCount > 0
+          ? "It will disappear from your closet. Outfits and wear history that used it keep a record of it."
+          : "This removes the item and its photos for good."}
+        confirmLabel="Delete"
+        busy={pending}
+        onConfirm={() => start(async () => {
+          const res = await deleteItemAction(slug, item.id);
+          if (res.error) { setConfirmDelete(false); return setError(res.error); }
+          router.replace(base);
+        })}
+      />
+      <Toast message={toast} onDone={() => setToast(undefined)} />
+    </main>
+  );
+}

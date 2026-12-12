@@ -1,0 +1,218 @@
+// The Hanger data model.
+//
+// Ownership chain: Account -> Closet (HIS | HER) -> ClothingItem / Outfit / WearEntry.
+// Closet isolation is enforced in the database itself: every row that links two
+// closet-owned records carries `closetId`, and composite foreign keys
+// (id, closetId) make it impossible for an outfit to reference an item from
+// the other closet, or for a wear entry to point at the other closet's outfit.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ClosetOwner {
+  HIS
+  HER
+}
+
+enum Category {
+  TOPS
+  BOTTOMS
+  DRESSES
+  OUTERWEAR
+  FOOTWEAR
+  ACCESSORIES
+  OTHER
+}
+
+/// A household. Today one account holds two closets; individual user
+/// accounts can later be attached to a closet through Closet.ownerUserId.
+model Account {
+  id        String   @id @default(cuid())
+  name      String   @default("Our wardrobe")
+  createdAt DateTime @default(now())
+
+  users   User[]
+  closets Closet[]
+
+  @@map("accounts")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  accountId    String
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  account      Account              @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  sessions     Session[]
+  resetTokens  PasswordResetToken[]
+  ownedClosets Closet[]             @relation("ClosetOwnerUser")
+
+  @@index([accountId])
+  @@map("users")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  /// sha256 of the cookie token; the raw token is never stored.
+  tokenHash  String   @unique
+  userId     String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model Closet {
+  id          String      @id @default(cuid())
+  accountId   String
+  ownerType   ClosetOwner
+  name        String
+  /// Reserved for future per-person logins. Null while the account is shared.
+  ownerUserId String?
+  createdAt   DateTime    @default(now())
+
+  account     Account        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  ownerUser   User?          @relation("ClosetOwnerUser", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  items       ClothingItem[]
+  outfits     Outfit[]
+  wears       WearEntry[]
+  outfitItems OutfitItem[]
+
+  @@unique([accountId, ownerType])
+  @@map("closets")
+}
+
+model ClothingItem {
+  id          String    @id @default(cuid())
+  closetId    String
+  name        String
+  category    Category  @default(OTHER)
+  subcategory String?
+  colour      String?
+  brand       String?
+  size        String?
+  season      String?
+  occasion    String?
+  style       String?
+  description String?
+  /// Hidden from the gallery and from new outfits, but restorable.
+  archivedAt  DateTime?
+  /// Soft delete: the item disappears everywhere except past outfits and wear history.
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  closet      Closet          @relation(fields: [closetId], references: [id], onDelete: Cascade)
+  images      ClothingImage[]
+  outfitItems OutfitItem[]
+
+  @@unique([id, closetId])
+  @@index([closetId, deletedAt, archivedAt, category, createdAt])
+  @@map("clothing_items")
+}
+
+model ClothingImage {
+  id             String   @id @default(cuid())
+  clothingItemId String
+  /// Storage object key for the full-size image (served via /api/files/<key>).
+  storageKey     String
+  /// Storage object key for the gallery thumbnail.
+  thumbKey       String
+  width          Int
+  height         Int
+  isPrimary      Boolean  @default(false)
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  item ClothingItem @relation(fields: [clothingItemId], references: [id], onDelete: Cascade)
+
+  @@index([clothingItemId, sortOrder])
+  @@map("clothing_images")
+}
+
+model Outfit {
+  id           String    @id @default(cuid())
+  closetId     String
+  name         String
+  description  String?
+  occasion     String?
+  tags         String[]  @default([])
+  /// Canvas size the item positions were saved against, so previews scale correctly.
+  canvasWidth  Int       @default(1000)
+  canvasHeight Int       @default(1250)
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  closet Closet       @relation(fields: [closetId], references: [id], onDelete: Cascade)
+  items  OutfitItem[]
+  wears  WearEntry[]
+
+  @@unique([id, closetId])
+  @@index([closetId, deletedAt, createdAt])
+  @@map("outfits")
+}
+
+/// One clothing item placed on an outfit canvas. A reference, never a copy.
+model OutfitItem {
+  id             String @id @default(cuid())
+  outfitId       String
+  clothingItemId String
+  /// Must equal both the outfit's and the item's closet (enforced by the composite FKs).
+  closetId       String
+  positionX      Float
+  positionY      Float
+  width          Float
+  height         Float
+  rotation       Float  @default(0)
+  zIndex         Int    @default(0)
+
+  closet Closet       @relation(fields: [closetId], references: [id], onDelete: Cascade)
+  outfit Outfit       @relation(fields: [outfitId, closetId], references: [id, closetId], onDelete: Cascade)
+  item   ClothingItem @relation(fields: [clothingItemId, closetId], references: [id, closetId], onDelete: Restrict)
+
+  @@index([outfitId])
+  @@index([clothingItemId])
+  @@map("outfit_items")
+}
+
+model WearEntry {
+  id        String   @id @default(cuid())
+  closetId  String
+  outfitId  String
+  wornAt    DateTime
+  notes     String?
+  createdAt DateTime @default(now())
+
+  closet Closet @relation(fields: [closetId], references: [id], onDelete: Cascade)
+  outfit Outfit @relation(fields: [outfitId, closetId], references: [id, closetId], onDelete: Restrict)
+
+  @@index([closetId, wornAt])
+  @@map("wear_history")
+}
