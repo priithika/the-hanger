@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/Dialog";
 import { FormMessage } from "@/components/ui/Field";
 import { Toast } from "@/components/ui/Toast";
-import { IconBack, IconImage, IconStar, IconTrash } from "@/components/ui/icons";
+import { IconBack, IconImage, IconSparkle, IconStar, IconTrash } from "@/components/ui/icons";
 import { categoryLabel } from "@/lib/catalog";
 import { MAX_REQUEST_BYTES, compressImage, totalBytes } from "@/lib/compress";
 import { fileUrl } from "@/lib/storage/url";
@@ -16,6 +16,7 @@ import type { Category } from "@/generated/prisma/enums";
 import {
   addImagesAction, archiveAction, deleteItemAction, removeImageAction, setPrimaryAction, updateItemAction,
 } from "@/app/closet/[slug]/items/actions";
+import { productPhotoAction } from "@/app/closet/[slug]/ai-actions";
 import { ItemFields, type ItemValues } from "./ItemFields";
 
 type Img = { id: string; key: string; thumbKey: string; isPrimary: boolean };
@@ -27,15 +28,17 @@ export type DetailItem = ItemValues & {
   images: Img[];
 };
 
-export function ItemDetail({ slug, item, justAdded }: { slug: string; item: DetailItem; justAdded?: boolean }) {
+export function ItemDetail({ slug, item, justAdded, aiImages }: { slug: string; item: DetailItem; justAdded?: boolean; aiImages?: boolean }) {
   const router = useRouter();
-  const [active, setActive] = useState(item.images.find((i) => i.isPrimary)?.id ?? item.images[0]?.id);
+  const [active, setActive] = useState<string | undefined>(item.images.find((i) => i.isPrimary)?.id ?? item.images[0]?.id);
   const [editing, setEditing] = useState(false);
   const [values, setValues] = useState<ItemValues>(item);
   const [error, setError] = useState<string>();
   const [toast, setToast] = useState<string | undefined>(justAdded ? "Added to your closet" : undefined);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pending, start] = useTransition();
+  const [making, startMaking] = useTransition();
+  const [photoError, setPhotoError] = useState<string>();
   const fileInput = useRef<HTMLInputElement>(null);
   const base = `/closet/${slug}`;
   const current = item.images.find((i) => i.id === active) ?? item.images[0];
@@ -124,18 +127,44 @@ export function ItemDetail({ slug, item, justAdded }: { slug: string; item: Deta
               run(() => addImagesAction(slug, item.id, fd), files.length === 1 ? "Photo added" : "Photos added");
             }} />
           </div>
-          {current && item.images.length > 1 && (
-            <div className="mt-3 flex gap-2">
-              {!current.isPrimary && (
-                <Button size="sm" variant="soft" disabled={pending} onClick={() => run(() => setPrimaryAction(slug, item.id, current.id), "Main photo updated")}>
+          {current && (item.images.length > 1 || (aiImages && !item.archived)) && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {aiImages && !item.archived && item.images.length < 8 && (
+                <Button size="sm" variant="soft" loading={making} disabled={pending}
+                  onClick={() => startMaking(async () => {
+                    setPhotoError(undefined);
+                    let res: { error?: string };
+                    try {
+                      res = await productPhotoAction(slug, item.id, current.id);
+                    } catch {
+                      return setPhotoError("Couldn't reach the server. Check your connection and try again.");
+                    }
+                    if (res.error) return setPhotoError(res.error);
+                    setActive(undefined);
+                    setToast("Product photo added");
+                    router.refresh();
+                  })}>
+                  <IconSparkle className="size-4" /> {making ? "Making product photo…" : "Make product photo"}
+                </Button>
+              )}
+              {item.images.length > 1 && !current.isPrimary && (
+                <Button size="sm" variant="soft" disabled={pending || making} onClick={() => run(() => setPrimaryAction(slug, item.id, current.id), "Main photo updated")}>
                   <IconStar className="size-4" /> Make main photo
                 </Button>
               )}
-              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => removeImageAction(slug, item.id, current.id), "Photo removed")}>
-                Remove photo
-              </Button>
+              {item.images.length > 1 && (
+                <Button size="sm" variant="ghost" disabled={pending || making} onClick={() => run(() => removeImageAction(slug, item.id, current.id), "Photo removed")}>
+                  Remove photo
+                </Button>
+              )}
             </div>
           )}
+          {making && (
+            <p className="mt-2 text-[13px] text-muted" role="status">
+              Cutting out {item.name.toLowerCase()} from this photo. Takes about 20 seconds.
+            </p>
+          )}
+          {photoError && <div className="mt-2"><FormMessage>{photoError}</FormMessage></div>}
         </section>
 
         {/* details */}

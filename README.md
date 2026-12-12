@@ -7,6 +7,7 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 - Outfit Studio: free-form canvas with drag, pinch, resize, rotate, layering, snap guides, zoom and auto-arrange
 - Saved outfits (edit, duplicate, delete) and a wear diary
 - Optional AI suggestions for item details, always reviewed before saving
+- Add clothes from a photo of you wearing them: AI finds each piece, makes a clean product photo (cut out, 4:5) of the ones you pick, and you check them before they are saved as separate items. Saved items get a "Make product photo" button too.
 
 ## Stack
 
@@ -18,7 +19,7 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 | Auth | In-app: bcrypt (12 rounds), random session tokens stored as SHA-256 hashes, httpOnly cookies, one-hour single-use reset tokens | Keeps users next to the data they own, so ownership checks live in one place |
 | Photos | `sharp` re-encodes every upload (validates, strips EXIF/GPS, auto-rotates, 1600px + 600px WebP). Storage adapter: local disk, a **private** Vercel Blob store (production) or a private Supabase Storage bucket | Photos are only served through `/api/files`, which checks the account |
 | Email | Resend (optional) | Reset links print to the server log in development |
-| AI | Claude vision via `@anthropic-ai/sdk`, structured output | Optional; the app is complete without it |
+| AI | Claude (vision, structured output) via `@anthropic-ai/sdk`; product photos from Gemini image models via the AI SDK; both through Vercel AI Gateway | Optional; the app is complete without it |
 
 ## How closet separation is enforced
 
@@ -73,8 +74,22 @@ Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-so
    - `APP_URL` (only for a custom domain; on Vercel it defaults to the project's production domain, used in reset emails)
    - `STORAGE_DRIVER=vercel-blob` (`BLOB_READ_WRITE_TOKEN` comes from the store connection)
    - `RESEND_API_KEY`, `MAIL_FROM` (password reset emails)
-   - `ANTHROPIC_API_KEY` (optional, enables AI suggestions)
 6. **Deploy.** `npm run build` runs `prisma generate` first. `GET /api/health` returns `{ ok, db }` for uptime checks.
+
+### AI (optional)
+
+On Vercel, AI goes through **Vercel AI Gateway** and authenticates with the deployment's own OIDC token, so no AI key is stored anywhere. Usage is billed to the team's AI Gateway credits (Vercel > AI Gateway). Roughly: finding the pieces in a photo or suggesting details is about $0.01-0.02 (Claude Opus 5.5), and each product photo is about $0.07 (`google/gemini-3.1-flash-image`).
+
+| Variable | Effect |
+|---|---|
+| `AI_TEXT_MODEL` | Gateway model for suggestions and finding pieces (default `anthropic/claude-opus-5-5`) |
+| `AI_IMAGE_MODEL` | Gateway model for product photos (default `google/gemini-3.1-flash-image`) |
+| `AI_GATEWAY_API_KEY` | Use the gateway outside Vercel (local development) |
+| `ANTHROPIC_API_KEY` | Call Claude directly instead of through the gateway (`ANTHROPIC_MODEL` to change the model). Product photos still need the gateway |
+| `AI_DISABLED=1` | Hide every AI feature |
+| `AI_FAKE=1` | Canned AI answers for local tests (ignored on Vercel) |
+
+Every account gets a daily AI allowance (`src/server/ai-quota.ts`: 100 suggestions or piece searches and 30 product photos per UTC day), so open sign-up can't run up the bill. Set a budget in AI Gateway for a hard monthly cap.
 
 Supabase Storage still works instead of Blob: `STORAGE_DRIVER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` (private bucket).
 
@@ -84,7 +99,7 @@ Uploads are compressed in the browser before sending (about 300 KB a photo), so 
 
 ```
 prisma/schema.prisma        data model (+ migrations, demo seed)
-src/server/                 service layer: accounts, closets, items, outfits, ai
+src/server/                 service layer: accounts, closets, items, outfits, ai (+ outfit-ai, cutout, ai-quota)
 src/lib/                    db client, auth (session, tokens, password), storage, images
 src/app/(auth)/             welcome, sign up, sign in, password reset
 src/app/closets/            "whose wardrobe?"
@@ -101,7 +116,6 @@ The logo in `src/components/brand/Logo.tsx` is traced from the approved hand-dra
 
 ## Not done yet / needs configuration
 
-- `ANTHROPIC_API_KEY` for AI suggestions (feature hidden until set)
 - `RESEND_API_KEY` for password reset emails in production
-- Automatic background removal for photos (the canvas blends white backgrounds into the ivory canvas meanwhile)
+- Background removal for photos added the normal way ("Make product photo" on the item covers it with AI meanwhile)
 - Login rate limiting (add at the edge, e.g. Vercel Firewall rule on `POST /login`)

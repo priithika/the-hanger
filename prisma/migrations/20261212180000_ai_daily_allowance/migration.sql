@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "accounts" ADD COLUMN     "aiImageUses" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "aiTextUses" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "aiUsageDay" DATE;

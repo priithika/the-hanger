@@ -44,7 +44,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       {...rest}
     >
       {loading && <Spinner className="size-4" />}
-      <span className={cn(loading && "opacity-80")}>{children}</span>
+      <span className={cn("inline-flex items-center gap-2", loading && "opacity-80")}>{children}</span>
     </button>
   );
 });

@@ -141,6 +141,25 @@ export async function addImages(auth: AuthContext, slug: string, id: string, fil
   });
 }
 
+/** Adds one photo in front of the others and makes it the main photo (e.g. a generated product photo). */
+export async function addPrimaryImage(auth: AuthContext, slug: string, id: string, file: File) {
+  const item = await getItem(auth, slug, id);
+  if (item.images.length + 1 > MAX_IMAGES_PER_ITEM)
+    throw new ValidationError(`Up to ${MAX_IMAGES_PER_ITEM} photos per item. Remove one first.`);
+  const [stored] = await storeAll([file], `${auth.accountId}/${item.closetId}`);
+  const first = Math.min(1, ...item.images.map((i) => i.sortOrder)) - 1;
+  try {
+    const [, created] = await db.$transaction([
+      db.clothingImage.updateMany({ where: { clothingItemId: item.id }, data: { isPrimary: false } }),
+      db.clothingImage.create({ data: { ...stored, clothingItemId: item.id, sortOrder: first, isPrimary: true } }),
+    ]);
+    return created;
+  } catch (e) {
+    await storage().remove([stored.storageKey, stored.thumbKey]);
+    throw e;
+  }
+}
+
 export async function setPrimaryImage(auth: AuthContext, slug: string, id: string, imageId: string) {
   const item = await getItem(auth, slug, id);
   if (!item.images.some((i) => i.id === imageId)) throw new NotFoundError("Photo not found");

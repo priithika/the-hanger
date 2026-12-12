@@ -3,6 +3,10 @@ import { requireAuth } from "@/lib/auth/session";
 import { getItem } from "@/server/items";
 import { NotFoundError } from "@/server/errors";
 import { ItemDetail } from "@/components/closet/ItemDetail";
+import { imageMode } from "@/server/ai-gateway";
+
+// "Make product photo" runs an image model from this page's server action.
+export const maxDuration = 60;
 
 export default async function ItemPage({
   params,
@@ -23,6 +27,7 @@ export default async function ItemPage({
     <ItemDetail
       slug={slug}
       justAdded={added === "1"}
+      aiImages={imageMode() !== null}
       item={{
         id: item.id,
         name: item.name,

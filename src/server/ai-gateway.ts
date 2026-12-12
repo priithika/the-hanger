@@ -1,0 +1,65 @@
+import "server-only";
+import { getVercelOidcToken } from "@vercel/oidc";
+
+/**
+ * How the app reaches AI models.
+ *
+ * - "anthropic": ANTHROPIC_API_KEY is set, Claude is called directly.
+ * - "gateway":   Vercel AI Gateway. On Vercel the deployment's own OIDC token
+ *                authenticates, so no key is stored anywhere; elsewhere set
+ *                AI_GATEWAY_API_KEY.
+ * - "fake":      AI_FAKE=1 outside Vercel. Canned answers for local tests.
+ *
+ * Image generation (outfit extraction) always needs the gateway or fake mode.
+ */
+export type AiMode = "anthropic" | "gateway" | "fake" | null;
+
+export const GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh";
+
+export function fakeAi() {
+  return process.env.AI_FAKE === "1" && process.env.VERCEL !== "1";
+}
+
+function gatewayConfigured() {
+  return Boolean(process.env.AI_GATEWAY_API_KEY) || process.env.VERCEL === "1";
+}
+
+export function textMode(): AiMode {
+  if (process.env.AI_DISABLED === "1") return null;
+  if (fakeAi()) return "fake";
+  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
+  return gatewayConfigured() ? "gateway" : null;
+}
+
+export function imageMode(): AiMode {
+  if (process.env.AI_DISABLED === "1") return null;
+  if (fakeAi()) return "fake";
+  return gatewayConfigured() ? "gateway" : null;
+}
+
+/** AI Gateway credential: an explicit key, else this deployment's OIDC token (rotates hourly, so fetch per request). */
+export async function gatewayToken(): Promise<string> {
+  const key = process.env.AI_GATEWAY_API_KEY;
+  if (key) return key;
+  return getVercelOidcToken();
+}
+
+/** Turns a provider/gateway failure into something a person can act on. Logs the detail server-side. */
+export function friendlyAiError(scope: string, status: number | undefined, detail: unknown): string {
+  console.error("[ai] %s failed (status %s)", scope, status ?? "-", detail);
+  const text = detail instanceof Error ? detail.message : String(detail ?? "");
+  if (status === 402 || /insufficient (funds|credit|balance)|out of credits|credits? (exhausted|depleted)/i.test(text)) {
+    return "Out of AI credits. Top up in Vercel under AI Gateway, then try again.";
+  }
+  switch (status) {
+    case 401:
+    case 403:
+      return "AI isn't switched on for this app yet.";
+    case 402:
+      return "Out of AI credits. Top up in Vercel under AI Gateway, then try again.";
+    case 429:
+      return "AI is busy right now. Try again in a minute.";
+    default:
+      return "AI is unavailable right now. Try again in a moment.";
+  }
+}

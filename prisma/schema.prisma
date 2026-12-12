@@ -37,6 +37,11 @@ model Account {
   name      String   @default("Our wardrobe")
   createdAt DateTime @default(now())
 
+  /// Daily AI allowance (src/server/ai-quota.ts): the counts below are for this UTC day.
+  aiUsageDay  DateTime? @db.Date
+  aiTextUses  Int       @default(0)
+  aiImageUses Int       @default(0)
+
   users   User[]
   closets Closet[]
 

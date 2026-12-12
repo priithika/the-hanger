@@ -119,4 +119,14 @@ export function storage(): Storage {
   return instance;
 }
 
+/** The stored bytes for `key`, whichever driver holds them. */
+export async function readStored(key: string): Promise<Buffer | null> {
+  const obj = await storage().get(key);
+  if (!obj) return null;
+  if ("body" in obj) return obj.body;
+  if ("stream" in obj) return Buffer.from(await new Response(obj.stream).arrayBuffer());
+  const res = await fetch(obj.redirect);
+  return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+}
+
 export { fileUrl } from "./url";
