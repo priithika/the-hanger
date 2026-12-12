@@ -1,5 +1,6 @@
 import "server-only";
 import { getAuth, type AuthContext } from "@/lib/auth/session";
+import { isSameOriginRequest } from "@/lib/same-origin";
 import { AI_LIMIT_MESSAGE, takeAiAllowance, type AiUse } from "@/server/ai-quota";
 
 const noStore = { "Cache-Control": "no-store" };
@@ -12,15 +13,13 @@ export const jsonError = (error: string, status: number) => Response.json({ erro
  * signed in. Returns the account, or the response to send instead.
  */
 export async function guardAiRequest(req: Request): Promise<AuthContext | Response> {
-  const origin = req.headers.get("origin");
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
-  let sameOrigin = false;
-  try {
-    sameOrigin = Boolean(origin && host && new URL(origin).host === host);
-  } catch {
-    sameOrigin = false;
+  if (!isSameOriginRequest(req.headers)) {
+    const h = (name: string) => (req.headers.get(name) ?? "-").slice(0, 200);
+    console.warn(
+      `[ai] blocked request: sec-fetch-site=${h("sec-fetch-site")} origin=${h("origin")} host=${h("host")} x-forwarded-host=${h("x-forwarded-host")}`,
+    );
+    return jsonError("Request not allowed.", 403);
   }
-  if (!sameOrigin) return jsonError("Request not allowed.", 403);
 
   const auth = await getAuth();
   if (!auth) return jsonError("Sign in again to use this.", 401);
