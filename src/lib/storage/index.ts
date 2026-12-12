@@ -1,18 +1,25 @@
 import "server-only";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { del as blobDel, get as blobGet, put as blobPut } from "@vercel/blob";
 
 /**
  * Object storage behind one small interface.
- *  - STORAGE_DRIVER=local    files on disk (dev / single-server)
- *  - STORAGE_DRIVER=supabase Supabase Storage, private bucket (production)
+ *  - STORAGE_DRIVER=local       files on disk (dev / single-server)
+ *  - STORAGE_DRIVER=vercel-blob Vercel Blob, private store (production on Vercel)
+ *  - STORAGE_DRIVER=supabase    Supabase Storage, private bucket
  * Keys always start with the account id: `<accountId>/<closetId>/<file>`.
  * Images are only ever served through /api/files, which checks that prefix.
  */
+export type StoredObject =
+  | { body: Buffer; contentType: string }
+  | { stream: ReadableStream<Uint8Array>; contentType: string }
+  | { redirect: string };
+
 export interface Storage {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
-  /** Either the bytes, or a short-lived URL the browser can be redirected to. */
-  get(key: string): Promise<{ body: Buffer; contentType: string } | { redirect: string } | null>;
+  /** The bytes (or a stream of them), or a short-lived URL to redirect the browser to. */
+  get(key: string): Promise<StoredObject | null>;
   remove(keys: string[]): Promise<void>;
 }
 
@@ -74,11 +81,34 @@ class SupabaseStorage implements Storage {
   }
 }
 
+/** Private Vercel Blob store. Auth comes from BLOB_READ_WRITE_TOKEN (set when the store is connected). */
+class VercelBlobStorage implements Storage {
+  async put(key: string, body: Buffer, contentType: string) {
+    await blobPut(key, body, {
+      access: "private",
+      contentType,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 31536000,
+    });
+  }
+  async get(key: string) {
+    const res = await blobGet(key, { access: "private" });
+    if (!res || res.statusCode !== 200) return null;
+    return { stream: res.stream, contentType: res.blob.contentType };
+  }
+  async remove(keys: string[]) {
+    if (keys.length) await blobDel(keys);
+  }
+}
+
 let instance: Storage | undefined;
 export function storage(): Storage {
   if (instance) return instance;
   const driver = process.env.STORAGE_DRIVER ?? "local";
-  if (driver === "supabase") {
+  if (driver === "vercel-blob") {
+    instance = new VercelBlobStorage();
+  } else if (driver === "supabase") {
     const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_BUCKET } = process.env;
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY)
       throw new Error("STORAGE_DRIVER=supabase needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY");

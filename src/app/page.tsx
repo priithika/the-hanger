@@ -9,7 +9,7 @@ export default async function Welcome() {
     <main className="pt-safe pb-safe relative flex min-h-dvh flex-col items-center justify-between overflow-hidden bg-ivory px-6">
       <div aria-hidden className="pointer-events-none absolute -top-32 left-1/2 size-[520px] -translate-x-1/2 rounded-full bg-blush/40 blur-3xl" />
       <div className="relative flex flex-1 flex-col items-center justify-center text-center animate-fade-up">
-        <Logo className="w-64 sm:w-80" />
+        <Logo className="w-60 sm:w-72" />
         <p className="mt-8 max-w-xs text-[17px] leading-relaxed text-muted">
           Your wardrobe, beautifully kept. Two closets, one home, every outfit remembered.
         </p>

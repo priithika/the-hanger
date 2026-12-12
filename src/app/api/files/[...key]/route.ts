@@ -14,11 +14,12 @@ export async function GET(_req: Request, ctx: { params: Promise<{ key: string[] 
   if ("redirect" in obj) {
     return new Response(null, { status: 302, headers: { Location: obj.redirect, "Cache-Control": "private, max-age=3000" } });
   }
-  return new Response(new Uint8Array(obj.body), {
-    headers: {
-      "Content-Type": obj.contentType,
-      "Cache-Control": "private, max-age=31536000, immutable",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  // Keys are random per upload and never rewritten, so the browser may keep them for good.
+  const headers = {
+    "Content-Type": obj.contentType,
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+  };
+  if ("stream" in obj) return new Response(obj.stream, { headers });
+  return new Response(new Uint8Array(obj.body), { headers });
 }

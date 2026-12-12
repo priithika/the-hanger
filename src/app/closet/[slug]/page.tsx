@@ -41,7 +41,7 @@ export default async function ClosetPage({
     <main className="mx-auto max-w-6xl px-4 md:px-6">
       {/* mobile header */}
       <div className="pt-safe flex items-center justify-between pt-3 md:hidden">
-        <Link href="/closets" aria-label="All closets"><Logo className="w-20" /></Link>
+        <Link href="/closets" aria-label="All closets"><Logo className="w-14" /></Link>
         <ClosetSwitcher slug={slug} />
       </div>
 

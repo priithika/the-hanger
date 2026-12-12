@@ -67,7 +67,7 @@ export function ClosetNav({ slug }: { slug: Slug }) {
       {/* desktop / tablet top bar */}
       <header className="sticky top-0 z-30 hidden border-b border-line/70 bg-[var(--closet-bg)]/85 backdrop-blur-xl md:block">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-8 px-6">
-          <Link href="/closets" aria-label="All closets"><Logo className="w-24" /></Link>
+          <Link href="/closets" aria-label="All closets"><Logo className="w-14" /></Link>
           <nav className="flex gap-1">
             {tabs.map(({ key, label, href }) => (
               <Link key={key} href={base + href}

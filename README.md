@@ -16,7 +16,7 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 | Styling | Tailwind CSS 4, Pacifico (brand script) + Nunito Sans (UI) | Design tokens in `src/app/globals.css` |
 | Database | PostgreSQL + Prisma 7 (`@prisma/adapter-pg`) | Migrations in `prisma/migrations` |
 | Auth | In-app: bcrypt (12 rounds), random session tokens stored as SHA-256 hashes, httpOnly cookies, one-hour single-use reset tokens | Keeps users next to the data they own, so ownership checks live in one place |
-| Photos | `sharp` re-encodes every upload (validates, strips EXIF/GPS, auto-rotates, 1600px + 600px WebP). Storage adapter: local disk or a **private** Supabase Storage bucket | Photos are only served through `/api/files`, which checks the account |
+| Photos | `sharp` re-encodes every upload (validates, strips EXIF/GPS, auto-rotates, 1600px + 600px WebP). Storage adapter: local disk, a **private** Vercel Blob store (production) or a private Supabase Storage bucket | Photos are only served through `/api/files`, which checks the account |
 | Email | Resend (optional) | Reset links print to the server log in development |
 | AI | Claude vision via `@anthropic-ai/sdk`, structured output | Optional; the app is complete without it |
 
@@ -60,15 +60,23 @@ Also: `npm run typecheck`, `npm run lint`, `npm run build`.
 
 ## Deploy (Vercel + Supabase)
 
-1. **Supabase:** create a project. Copy the pooled connection string (Project settings > Database). In Storage, create a **private** bucket named `wardrobe`. Copy the `service_role` key (Project settings > API). Keep it server-side only.
-2. **Migrate:** `DATABASE_URL=<direct connection string> npm run db:migrate`
-3. **Vercel:** import the repo and set these environment variables:
-   - `DATABASE_URL` (pooled URL, append `?pgbouncer=true&connection_limit=1`)
-   - `APP_URL` (e.g. `https://thehanger.vercel.app`)
-   - `STORAGE_DRIVER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET=wardrobe`
-   - `RESEND_API_KEY`, `MAIL_FROM` (needed for password reset emails in production)
+Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-south-1`) and a private Vercel Blob store for photos.
+
+1. **Database role.** The app connects as a dedicated role (`hanger_app`), not `postgres`. It owns the app's tables and is not a superuser. RLS is enabled on every table with no policies and all privileges revoked from `anon`/`authenticated`, so Supabase's public Data API can't read wardrobe data even with the anon key.
+2. **Migrate.** Apply `prisma/migrations` as that role (`npm run db:migrate` with a session-mode or direct URL), or run the SQL in the Supabase SQL editor after `set role hanger_app;` and record the row in `_prisma_migrations`.
+3. **Connection string.** Use the Supavisor **transaction pooler** (port `6543`) with the role's tenant-qualified user:
+   `postgresql://hanger_app.<project-ref>:<password>@aws-1-<region>.pooler.supabase.com:6543/postgres`
+   Leave out `sslmode`: `src/lib/db-config.ts` turns on TLS for Supabase hosts and verifies the server against the pinned Supabase Root 2021 CA (`src/lib/supabase-ca.ts`). Check the pooler host in Project settings > Database > Connect; some projects are on `aws-0`.
+4. **Photos.** Create a **private** Blob store in Vercel (Storage > Blob) and connect it to the project, which adds `BLOB_READ_WRITE_TOKEN`. Photos are never public: the browser only ever sees `/api/files/...`, which checks the account before streaming the file.
+5. **Vercel environment variables:**
+   - `DATABASE_URL` (pooler URL above, marked Sensitive)
+   - `APP_URL` (the production URL, used in reset emails)
+   - `STORAGE_DRIVER=vercel-blob` (`BLOB_READ_WRITE_TOKEN` comes from the store connection)
+   - `RESEND_API_KEY`, `MAIL_FROM` (password reset emails)
    - `ANTHROPIC_API_KEY` (optional, enables AI suggestions)
-4. Deploy. `npm run build` runs `prisma generate` first.
+6. **Deploy.** `npm run build` runs `prisma generate` first. `GET /api/health` returns `{ ok, db }` for uptime checks.
+
+Supabase Storage still works instead of Blob: `STORAGE_DRIVER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` (private bucket).
 
 Uploads are compressed in the browser before sending (about 300 KB a photo), so a full 8-photo item stays under Vercel's 4.5 MB request limit.
 
@@ -89,11 +97,10 @@ tests/                      integration tests (Vitest + Postgres)
 
 Colours: burgundy `#76243B`, ivory `#FFF8F2`, blush `#F1CFD1`, rose `#D9B2B7`, text `#35272A`, muted `#927D80`. His closet uses burgundy and ivory, Her closet adds soft blush.
 
-The logo in `src/components/brand/Logo.tsx` is a **placeholder** drawn from the brief. To use the final artwork, replace the SVG inside `Logo` (keep its props) and every screen updates.
+The logo in `src/components/brand/Logo.tsx` is traced from the approved hand-drawn artwork into a single SVG path, so it stays crisp at any size and takes the burgundy or ivory tone. App icons, favicon, Open Graph image and the web app manifest live in `src/app/` and `public/`.
 
 ## Not done yet / needs configuration
 
-- Final logo artwork (placeholder in use)
 - `ANTHROPIC_API_KEY` for AI suggestions (feature hidden until set)
 - `RESEND_API_KEY` for password reset emails in production
 - Automatic background removal for photos (the canvas blends white backgrounds into the ivory canvas meanwhile)

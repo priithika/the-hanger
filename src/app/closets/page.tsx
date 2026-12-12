@@ -16,7 +16,7 @@ export default async function ClosetPicker() {
   return (
     <main className="pt-safe pb-safe flex min-h-dvh flex-col bg-ivory px-5">
       <header className="flex items-center justify-between py-4">
-        <Logo className="w-24" />
+        <Logo className="w-16" />
         <form action={logoutAction}>
           <button className="rounded-full px-3 py-2 text-sm font-semibold text-muted hover:text-burgundy">Sign out</button>
         </form>
