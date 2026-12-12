@@ -45,3 +45,6 @@ next-env.d.ts
 
 !.env.example
 .uploads-test
+
+# on-device model, fetched at build time (scripts/web-assets.mjs)
+/public/models/

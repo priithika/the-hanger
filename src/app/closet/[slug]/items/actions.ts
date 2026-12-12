@@ -3,11 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth/session";
 import {
-  addImages, createItem, deleteItem, itemInput, removeImage, setArchived, setPrimaryImage, updateItem,
+  addImages, addPrimaryImage, createItem, deleteItem, itemInput, removeImage, setArchived, setPrimaryImage, updateItem,
 } from "@/server/items";
 import { NotFoundError, ValidationError } from "@/server/errors";
+import { productImage } from "@/server/lens";
 
-export type ActionResult = { ok?: boolean; error?: string; id?: string; soft?: boolean };
+export type ActionResult = { ok?: boolean; error?: string; id?: string; soft?: boolean; note?: string };
 
 async function guard<T>(fn: () => Promise<T>): Promise<ActionResult & { data?: T }> {
   try {
@@ -33,11 +34,45 @@ function fields(form: FormData) {
 
 const photos = (form: FormData) => form.getAll("photos").filter((f): f is File => f instanceof File && f.size > 0);
 
+/**
+ * Saves a new item. With `match` (a shop listing the person picked in "Find
+ * it online", signed by the server), the shop's photo is fetched and becomes
+ * the main photo; if the shop won't hand it over, the item is still saved and
+ * `note` says so.
+ */
 export async function createItemAction(slug: string, form: FormData): Promise<ActionResult> {
   const auth = await requireAuth();
-  const res = await guard(() => createItem(auth, slug, fields(form), photos(form), Number(form.get("primary") ?? 0)));
+  const checked = await guard(async () => fields(form));
+  if (!checked.data) return { error: checked.error };
+
+  let files = photos(form);
+  let primary = Number(form.get("primary") ?? 0);
+  let note: string | undefined;
+  const match = form.get("match");
+  if (typeof match === "string" && match) {
+    const found = await productImage(match);
+    if (!found) return { error: "That shop listing has expired. Look it up online again." };
+    if (found.file) {
+      files = [found.file, ...files];
+      primary = 0;
+    } else {
+      note = "Couldn't get the shop's photo, so your cutout is the main photo.";
+    }
+  }
+
+  const res = await guard(() => createItem(auth, slug, checked.data!, files, primary));
   if (res.data) revalidatePath(`/closet/${slug}`);
-  return { ok: res.ok, error: res.error, id: res.data?.id };
+  return { ok: res.ok, error: res.error, id: res.data?.id, note: res.data ? note : undefined };
+}
+
+/** Adds a photo made in the browser (the item page's cutout) as the item's main photo. */
+export async function addMainPhotoAction(slug: string, id: string, form: FormData): Promise<ActionResult> {
+  const auth = await requireAuth();
+  const [photo] = photos(form);
+  if (!photo) return { error: "Add a photo first." };
+  const res = await guard(() => addPrimaryImage(auth, slug, id, photo));
+  revalidatePath(`/closet/${slug}`, "layout");
+  return { ok: res.ok, error: res.error };
 }
 
 export async function updateItemAction(slug: string, id: string, form: FormData): Promise<ActionResult> {

@@ -6,8 +6,8 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 - Visual gallery with categories, search and paging
 - Outfit Studio: free-form canvas with drag, pinch, resize, rotate, layering, snap guides, zoom and auto-arrange
 - Saved outfits (edit, duplicate, delete) and a wear diary
-- Optional AI suggestions for item details, always reviewed before saving
-- Add clothes from a photo of you wearing them: AI finds each piece, makes a clean product photo (cut out, 4:5) of the ones you pick, and you check them before they are saved as separate items. Saved items get a "Make product photo" button too.
+- Add clothes from a photo of you wearing them: a clothes model running on the phone finds each piece and cuts it out (transparent, 4:5). You can look a piece up online and pick the shop listing that is yours, and you check every piece before it is saved as its own item. Free, and the photo stays on the phone. Items saved from a full photo get "Cut out from photo" too.
+- Optional AI extras: suggestions for item details and AI product photos, always reviewed before saving
 
 ## Stack
 
@@ -19,7 +19,8 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 | Auth | In-app: bcrypt (12 rounds), random session tokens stored as SHA-256 hashes, httpOnly cookies, one-hour single-use reset tokens | Keeps users next to the data they own, so ownership checks live in one place |
 | Photos | `sharp` re-encodes every upload (validates, strips EXIF/GPS, auto-rotates, 1600px + 600px WebP). Storage adapter: local disk, a **private** Vercel Blob store (production) or a private Supabase Storage bucket | Photos are only served through `/api/files`, which checks the account |
 | Email | Resend (optional) | Reset links print to the server log in development |
-| AI | Claude (vision, structured output) via `@anthropic-ai/sdk`; product photos from Gemini image models via the AI SDK; both through Vercel AI Gateway | Optional; the app is complete without it |
+| Outfit photos | On-device clothes segmentation: `segformer_b2_clothes` (MIT, 8-bit ONNX, 29 MB) on `onnxruntime-web` in a Web Worker; optional Google Lens look-up through SerpApi | Free and private: the photo never leaves the phone, and a look-up sends only one piece's cutout |
+| AI | Claude (vision, structured output) via `@anthropic-ai/sdk`; product photos from Gemini image models via the AI SDK; both through Vercel AI Gateway | Optional extras, off until switched on; the app is complete without them |
 
 ## How closet separation is enforced
 
@@ -76,22 +77,38 @@ Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-so
    - `RESEND_API_KEY`, `MAIL_FROM` (password reset emails)
 6. **Deploy.** `npm run build` runs `prisma generate` first. `GET /api/health` returns `{ ok, db }` for uptime checks.
 
-### AI (optional)
+### Outfit photos (on the phone, free)
 
-On Vercel, AI goes through **Vercel AI Gateway** and authenticates with the deployment's own OIDC token, so no AI key is stored anywhere. Usage is billed to the team's AI Gateway credits (Vercel > AI Gateway). Roughly: finding the pieces in a photo or suggesting details is about $0.01-0.02 (Claude Opus 5.5), and each product photo is about $0.07 (`google/gemini-3.1-flash-image`).
+"From an outfit photo" on the Add screen and "Cut out from photo" on an item need no AI service and cost nothing:
+
+- **Model.** [`Xenova/segformer_b2_clothes`](https://huggingface.co/Xenova/segformer_b2_clothes) (MIT licence), the 8-bit ONNX file, 29 MB. `npm run build` first runs `scripts/web-assets.mjs`, which downloads the file pinned in `src/lib/outfit-finder/model.json` (exact commit, size and SHA-256 checked) into `public/models/`. The app then serves it from its own domain with a one-year immutable cache. On Vercel a failed download fails the build; locally it only warns, and the browser falls back to the same pinned file on Hugging Face. To change the model, change `model.json` (new file name, size and hash).
+- **In the browser.** `src/lib/outfit-finder/` runs the model with `onnxruntime-web` (WebAssembly, one thread) in a Web Worker, keeps the downloaded model in the Cache API (checked against the hash), and cuts each piece out with a feathered mask. The photo never leaves the phone. The pure image maths (finding pieces, cleaning masks, colours, names) is in `src/lib/garments.ts`.
+- **Find it online (optional).** With `SERPAPI_API_KEY` set, each piece gets a "Find it online" button. It sends only that piece's cutout (flattened onto white, under 480 KB) to Google Lens through [SerpApi](https://serpapi.com/google-lens-api) and shows the shop listings it finds; the person picks the one that is theirs or keeps their cutout. Picking one names the item after the listing, keeps the link and price in its notes, and puts the shop's photo first. Listings reach the browser with a signed, two-hour token, so the server only fetches photos a search returned, and only from public https hosts (size and type checked). SerpApi's free plan has 250 searches a month.
+
+| Variable | Effect |
+|---|---|
+| `SERPAPI_API_KEY` | Turns on "Find it online" (SerpApi dashboard > API key). Without it the button is hidden |
+| `LENS_COUNTRY` | Google country for listings (default `in`) |
+| `LENS_FAKE=1` | Canned listings for local tests (ignored on Vercel) |
+| `NEXT_PUBLIC_SEG_FAKE=1` | Build-time switch: a colour-matching stand-in for the model, for local tests |
+
+### AI extras (optional)
+
+Detail suggestions and the AI product photo go through **Vercel AI Gateway**. They are off until `AI_GATEWAY=1` is set; on Vercel the deployment's own OIDC token then authenticates, so no AI key is stored anywhere. Usage is billed to the team's AI Gateway credits (Vercel > AI Gateway). Roughly: suggesting details is about $0.01-0.02 (Claude Opus 5.5), and each product photo is about $0.07 (`google/gemini-3.1-flash-image`).
 
 AI Gateway won't spend anything, even its free monthly credit, until the team has a card on file (Vercel > AI Gateway > add card). Until then AI requests fail with `customer_verification_required` and the app says so. The free credit covers only Vercel's "Free Tier eligible" models; for any other model, buy AI Gateway credits.
 
 | Variable | Effect |
 |---|---|
-| `AI_TEXT_MODEL` | Gateway model for suggestions and finding pieces (default `anthropic/claude-opus-5-5`) |
+| `AI_GATEWAY=1` | Switch the AI extras on through AI Gateway |
+| `AI_TEXT_MODEL` | Gateway model for suggestions (default `anthropic/claude-opus-5-5`) |
 | `AI_IMAGE_MODEL` | Gateway model for product photos (default `google/gemini-3.1-flash-image`) |
-| `AI_GATEWAY_API_KEY` | Use the gateway outside Vercel (local development) |
-| `ANTHROPIC_API_KEY` | Call Claude directly instead of through the gateway (`ANTHROPIC_MODEL` to change the model). Product photos still need the gateway |
+| `AI_GATEWAY_API_KEY` | Use the gateway with a key instead (local development); also switches it on |
+| `ANTHROPIC_API_KEY` | Call Claude directly for suggestions (`ANTHROPIC_MODEL` to change the model). Product photos still need the gateway |
 | `AI_DISABLED=1` | Hide every AI feature |
 | `AI_FAKE=1` | Canned AI answers for local tests (ignored on Vercel) |
 
-Every account gets a daily AI allowance (`src/server/ai-quota.ts`: 100 suggestions or piece searches and 30 product photos per UTC day), so open sign-up can't run up the bill. Set a budget in AI Gateway for a hard monthly cap.
+Every account gets a daily allowance for paid calls (`src/server/ai-quota.ts`: 100 detail suggestions, and 30 AI product photos or online look-ups, per UTC day), so open sign-up can't run up the bill. Set a budget in AI Gateway for a hard monthly cap.
 
 Supabase Storage still works instead of Blob: `STORAGE_DRIVER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` (private bucket).
 
@@ -101,8 +118,10 @@ Uploads are compressed in the browser before sending (about 300 KB a photo), so 
 
 ```
 prisma/schema.prisma        data model (+ migrations, demo seed)
-src/server/                 service layer: accounts, closets, items, outfits, ai (+ outfit-ai, cutout, ai-quota)
+src/server/                 service layer: accounts, closets, items, outfits, ai (+ outfit-ai, cutout, ai-quota), lens (online look-up)
 src/lib/                    db client, auth (session, tokens, password), storage, images
+src/lib/outfit-finder/      on-device clothes model (Web Worker) + garments.ts image maths
+scripts/web-assets.mjs      fetches the pinned clothes model into public/models at build time
 src/app/(auth)/             welcome, sign up, sign in, password reset
 src/app/closets/            "whose wardrobe?"
 src/app/closet/[slug]/      gallery, add, items, studio, outfits, history, profile, archive
@@ -119,5 +138,6 @@ The logo in `src/components/brand/Logo.tsx` is traced from the approved hand-dra
 ## Not done yet / needs configuration
 
 - `RESEND_API_KEY` for password reset emails in production
-- Background removal for photos added the normal way ("Make product photo" on the item covers it with AI meanwhile)
+- `SERPAPI_API_KEY` to turn on "Find it online"
+- AI extras: a card on the team's AI Gateway, then `AI_GATEWAY=1`
 - Login rate limiting (add at the edge, e.g. Vercel Firewall rule on `POST /login`)

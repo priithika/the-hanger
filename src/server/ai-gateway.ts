@@ -5,12 +5,16 @@ import { getVercelOidcToken } from "@vercel/oidc";
  * How the app reaches AI models.
  *
  * - "anthropic": ANTHROPIC_API_KEY is set, Claude is called directly.
- * - "gateway":   Vercel AI Gateway. On Vercel the deployment's own OIDC token
- *                authenticates, so no key is stored anywhere; elsewhere set
- *                AI_GATEWAY_API_KEY.
+ * - "gateway":   Vercel AI Gateway, switched on with AI_GATEWAY=1 (on Vercel the
+ *                deployment's own OIDC token authenticates, so no key is stored)
+ *                or AI_GATEWAY_API_KEY. Off by default: AI Gateway needs a card
+ *                on the Vercel team before it answers.
  * - "fake":      AI_FAKE=1 outside Vercel. Canned answers for local tests.
  *
- * Image generation (outfit extraction) always needs the gateway or fake mode.
+ * With none of these the app runs without AI features: the free on-device
+ * outfit finder (lib/outfit-finder) doesn't need any of this.
+ *
+ * Image generation (the AI product photo) always needs the gateway or fake mode.
  */
 export type AiMode = "anthropic" | "gateway" | "fake" | null;
 
@@ -21,7 +25,7 @@ export function fakeAi() {
 }
 
 function gatewayConfigured() {
-  return Boolean(process.env.AI_GATEWAY_API_KEY) || process.env.VERCEL === "1";
+  return Boolean(process.env.AI_GATEWAY_API_KEY) || process.env.AI_GATEWAY === "1";
 }
 
 export function textMode(): AiMode {

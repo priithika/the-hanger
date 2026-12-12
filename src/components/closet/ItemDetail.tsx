@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/Dialog";
 import { FormMessage } from "@/components/ui/Field";
@@ -10,11 +10,12 @@ import { Toast } from "@/components/ui/Toast";
 import { IconBack, IconImage, IconSparkle, IconStar, IconTrash } from "@/components/ui/icons";
 import { categoryLabel } from "@/lib/catalog";
 import { MAX_REQUEST_BYTES, compressImage, totalBytes } from "@/lib/compress";
+import { FinderError, MODEL_MB, cutOutItem, disposeFinder, type LoadProgress } from "@/lib/outfit-finder";
 import { fileUrl } from "@/lib/storage/url";
 import { cn } from "@/lib/cn";
 import type { Category } from "@/generated/prisma/enums";
 import {
-  addImagesAction, archiveAction, deleteItemAction, removeImageAction, setPrimaryAction, updateItemAction,
+  addImagesAction, addMainPhotoAction, archiveAction, deleteItemAction, removeImageAction, setPrimaryAction, updateItemAction,
 } from "@/app/closet/[slug]/items/actions";
 import { productPhotoAction } from "@/app/closet/[slug]/ai-actions";
 import { ItemFields, type ItemValues } from "./ItemFields";
@@ -39,9 +40,46 @@ export function ItemDetail({ slug, item, justAdded, aiImages }: { slug: string; 
   const [pending, start] = useTransition();
   const [making, startMaking] = useTransition();
   const [photoError, setPhotoError] = useState<string>();
+  const [cutting, setCutting] = useState(false);
+  const [cutProgress, setCutProgress] = useState<LoadProgress | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const base = `/closet/${slug}`;
   const current = item.images.find((i) => i.id === active) ?? item.images[0];
+  const busyPhoto = making || cutting;
+
+  useEffect(() => () => disposeFinder(), []);
+
+  /** Cuts the item out of the photo on screen, on this device, and makes that the main photo. */
+  async function cutOut() {
+    if (!current) return;
+    setPhotoError(undefined);
+    setCutting(true);
+    setCutProgress(null);
+    try {
+      const res = await fetch(fileUrl(current.key));
+      if (!res.ok) return setPhotoError("Couldn't open that photo. Try again.");
+      const cut = await cutOutItem(await res.blob(), item.category as Category, item.subcategory, setCutProgress);
+      setCutProgress(null);
+      if (!cut) return setPhotoError(`Couldn't find the ${item.name.toLowerCase()} in this photo. Try a photo where it's clearly visible.`);
+      const fd = new FormData();
+      fd.append("photos", new File([cut], cut.type === "image/png" ? "cutout.png" : "cutout.webp", { type: cut.type }));
+      const saved = await addMainPhotoAction(slug, item.id, fd);
+      if (saved.error) return setPhotoError(saved.error);
+      setActive(undefined);
+      setToast("Cutout added as the main photo");
+      router.refresh();
+    } catch (e) {
+      if (e instanceof FinderError) {
+        setPhotoError(e.code === "load" ? "Couldn't load the clothes finder. Check your connection and try again." : e.message);
+      } else {
+        console.error(e);
+        setPhotoError("Couldn't cut it out just now. Try again.");
+      }
+    } finally {
+      setCutting(false);
+      setCutProgress(null);
+    }
+  }
 
   const run = (fn: () => Promise<{ error?: string }>, success?: string) =>
     start(async () => {
@@ -127,10 +165,15 @@ export function ItemDetail({ slug, item, justAdded, aiImages }: { slug: string; 
               run(() => addImagesAction(slug, item.id, fd), files.length === 1 ? "Photo added" : "Photos added");
             }} />
           </div>
-          {current && (item.images.length > 1 || (aiImages && !item.archived)) && (
+          {current && (item.images.length > 1 || !item.archived) && (
             <div className="mt-3 flex flex-wrap gap-2">
+              {!item.archived && item.images.length < 8 && (
+                <Button size="sm" variant="soft" loading={cutting} disabled={pending || making} onClick={cutOut}>
+                  <IconSparkle className="size-4" /> {cutting ? "Cutting out…" : "Cut out from photo"}
+                </Button>
+              )}
               {aiImages && !item.archived && item.images.length < 8 && (
-                <Button size="sm" variant="soft" loading={making} disabled={pending}
+                <Button size="sm" variant="ghost" loading={making} disabled={pending || cutting}
                   onClick={() => startMaking(async () => {
                     setPhotoError(undefined);
                     let res: { error?: string };
@@ -144,16 +187,16 @@ export function ItemDetail({ slug, item, justAdded, aiImages }: { slug: string; 
                     setToast("Product photo added");
                     router.refresh();
                   })}>
-                  <IconSparkle className="size-4" /> {making ? "Making product photo…" : "Make product photo"}
+                  <IconSparkle className="size-4" /> {making ? "Making AI photo…" : "AI product photo"}
                 </Button>
               )}
               {item.images.length > 1 && !current.isPrimary && (
-                <Button size="sm" variant="soft" disabled={pending || making} onClick={() => run(() => setPrimaryAction(slug, item.id, current.id), "Main photo updated")}>
+                <Button size="sm" variant="soft" disabled={pending || busyPhoto} onClick={() => run(() => setPrimaryAction(slug, item.id, current.id), "Main photo updated")}>
                   <IconStar className="size-4" /> Make main photo
                 </Button>
               )}
               {item.images.length > 1 && (
-                <Button size="sm" variant="ghost" disabled={pending || making} onClick={() => run(() => removeImageAction(slug, item.id, current.id), "Photo removed")}>
+                <Button size="sm" variant="ghost" disabled={pending || busyPhoto} onClick={() => run(() => removeImageAction(slug, item.id, current.id), "Photo removed")}>
                   Remove photo
                 </Button>
               )}
@@ -161,7 +204,14 @@ export function ItemDetail({ slug, item, justAdded, aiImages }: { slug: string; 
           )}
           {making && (
             <p className="mt-2 text-[13px] text-muted" role="status">
-              Cutting out {item.name.toLowerCase()} from this photo. Takes about 20 seconds.
+              Making an AI product photo of {item.name.toLowerCase()}. Takes about 20 seconds.
+            </p>
+          )}
+          {cutting && (
+            <p className="mt-2 text-[13px] text-muted" role="status">
+              {cutProgress
+                ? `Getting the clothes finder ready… ${Math.round((cutProgress.loaded / cutProgress.total) * 100)}% (one-time ${MODEL_MB} MB download)`
+                : `Cutting out the ${item.name.toLowerCase()} on this device…`}
             </p>
           )}
           {photoError && <div className="mt-2"><FormMessage>{photoError}</FormMessage></div>}

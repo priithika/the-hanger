@@ -1,10 +1,9 @@
 import sharp from "sharp";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
-import { boxFromCorners, cropRect, isBox } from "@/lib/outfit-crop";
 import { productShot } from "@/server/cutout";
 import { AI_DAILY_LIMITS, takeAiAllowance } from "@/server/ai-quota";
-import { findPieces, pieceInput, renderPiece } from "@/server/outfit-ai";
+import { renderPiece, type PieceInput } from "@/server/outfit-ai";
 import { addPrimaryImage, createItem, getItem } from "@/server/items";
 import { newAccount, photo, resetDb } from "./helpers";
 
@@ -95,74 +94,16 @@ describe("productShot (cutout)", () => {
   });
 });
 
-describe("outfit geometry", () => {
-  it("turns corner boxes into fractions, clamped and ordered", () => {
-    expect(boxFromCorners({ x1: 100, y1: 50, x2: 300, y2: 450 }, 400, 500)).toEqual({ x: 0.25, y: 0.1, w: 0.5, h: 0.8 });
-    expect(boxFromCorners({ x1: 300, y1: 450, x2: 100, y2: 50 }, 400, 500)).toEqual({ x: 0.25, y: 0.1, w: 0.5, h: 0.8 });
-    expect(boxFromCorners({ x1: -20, y1: 0, x2: 900, y2: 500 }, 400, 500)).toEqual({ x: 0, y: 0, w: 1, h: 1 });
-    expect(boxFromCorners({ x1: 0.25, y1: 0.1, x2: 0.75, y2: 0.9 }, 400, 500)).toEqual({ x: 0.25, y: 0.1, w: 0.5, h: 0.8 });
-    expect(boxFromCorners({ x1: 10, y1: 10, x2: 11, y2: 200 }, 400, 500)).toBeNull();
-    expect(boxFromCorners({ x1: NaN, y1: 10, x2: 50, y2: 200 }, 400, 500)).toBeNull();
-  });
-
-  it("validates boxes from the browser", () => {
-    expect(isBox({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })).toBe(true);
-    expect(isBox({ x: 0.9, y: 0.2, w: 0.3, h: 0.4 })).toBe(false);
-    expect(isBox({ x: "0", y: 0, w: 1, h: 1 })).toBe(false);
-    expect(isBox(null)).toBe(false);
-  });
-
-  it("crops around the piece with room to spare, 4:5, inside the photo", () => {
-    const W = 2000, H = 2400;
-    const box = { x: 0.4, y: 0.75, w: 0.2, h: 0.1 }; // shoes near the bottom
-    const r = cropRect(box, W, H);
-    expect(r.width / r.height).toBeCloseTo(0.8, 2);
-    expect(r.left).toBeGreaterThanOrEqual(0);
-    expect(r.top).toBeGreaterThanOrEqual(0);
-    expect(r.left + r.width).toBeLessThanOrEqual(W);
-    expect(r.top + r.height).toBeLessThanOrEqual(H);
-    // contains the piece
-    expect(r.left).toBeLessThanOrEqual(box.x * W);
-    expect(r.top).toBeLessThanOrEqual(box.y * H);
-    expect(r.left + r.width).toBeGreaterThanOrEqual((box.x + box.w) * W);
-    expect(r.top + r.height).toBeGreaterThanOrEqual((box.y + box.h) * H);
-    // at least 30% of the longer side
-    expect(r.height).toBeGreaterThanOrEqual(0.3 * H - 1);
-  });
-
-  it("never cuts into a wide piece, even when 4:5 doesn't fit", () => {
-    const W = 1000, H = 600; // landscape photo, wide scarf
-    const box = { x: 0.05, y: 0.4, w: 0.9, h: 0.2 };
-    const r = cropRect(box, W, H);
-    expect(r.left).toBeLessThanOrEqual(50);
-    expect(r.left + r.width).toBeGreaterThanOrEqual(950);
-  });
-
-  it("uses the whole photo when the crop would be most of it", () => {
-    expect(cropRect({ x: 0.1, y: 0.05, w: 0.8, h: 0.9 }, 800, 1000)).toEqual({ left: 0, top: 0, width: 800, height: 1000 });
-  });
-});
-
-describe("outfit extraction (fake AI)", () => {
+describe("AI product photo (fake AI)", () => {
   beforeEach(() => {
     vi.stubEnv("AI_FAKE", "1");
     vi.stubEnv("VERCEL", "");
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it("finds pieces with boxes inside the photo", async () => {
-    const res = await findPieces(Buffer.from(await (await photo("#cccccc", 600, 800)).arrayBuffer()));
-    if (!("pieces" in res)) throw new Error(res.error);
-    expect(res.pieces.length).toBeGreaterThan(0);
-    for (const p of res.pieces) expect(isBox(p.box)).toBe(true);
-  });
-
-  it("rejects a file that isn't an image", async () => {
-    expect(await findPieces(Buffer.from("not an image"))).toEqual({ error: "That file isn't a supported image." });
-  });
+  const piece: PieceInput = { name: "Blue dress", category: "DRESSES", subcategory: "", colour: "Blue", description: "", light: false };
 
   it("renders a piece as a transparent 4:5 WebP cutout", async () => {
-    const piece = pieceInput.parse({ name: "Blue dress", category: "DRESSES", colour: "Blue" });
     const res = await renderPiece(Buffer.from(await (await photo("#cccccc", 600, 800)).arrayBuffer()), piece);
     if (!("image" in res)) throw new Error(res.error);
     expect(res.transparent).toBe(true);
@@ -171,22 +112,31 @@ describe("outfit extraction (fake AI)", () => {
     expect(meta.width! / meta.height!).toBeCloseTo(0.8, 2);
   });
 
-  it("checks piece details from the browser", () => {
-    expect(pieceInput.safeParse({ name: "", category: "TOPS" }).success).toBe(false);
-    expect(pieceInput.safeParse({ name: "x", category: "HATS" }).success).toBe(false);
-    expect(pieceInput.safeParse({ name: "x".repeat(81), category: "TOPS" }).success).toBe(false);
-    expect(pieceInput.parse({ name: " Tee ", category: "TOPS" })).toMatchObject({ name: "Tee", colour: "", light: false });
+  it("rejects a file that isn't an image", async () => {
+    expect(await renderPiece(Buffer.from("not an image"), piece)).toEqual({ error: "That file isn't a supported image." });
   });
 
   it("is off when AI is disabled", async () => {
     vi.stubEnv("AI_DISABLED", "1");
-    expect(await findPieces(Buffer.from("x"))).toEqual({ error: "AI isn't set up yet." });
+    expect(await renderPiece(Buffer.from("x"), piece)).toEqual({ error: "Product photos aren't set up yet." });
   });
+});
 
-  it("never fakes on Vercel", async () => {
+describe("AI switch", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is off on Vercel until AI Gateway is switched on, and never fakes there", async () => {
+    const { imageMode, textMode } = await import("@/server/ai-gateway");
     vi.stubEnv("VERCEL", "1");
-    const { textMode } = await import("@/server/ai-gateway");
+    vi.stubEnv("AI_FAKE", "1");
+    vi.stubEnv("AI_GATEWAY", "");
+    vi.stubEnv("AI_GATEWAY_API_KEY", "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    expect(textMode()).toBeNull();
+    expect(imageMode()).toBeNull();
+    vi.stubEnv("AI_GATEWAY", "1");
     expect(textMode()).toBe("gateway");
+    expect(imageMode()).toBe("gateway");
   });
 });
 

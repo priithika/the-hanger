@@ -4,9 +4,12 @@ import { OutfitExtractor } from "@/components/closet/OutfitExtractor";
 import { IconBack, IconSparkle } from "@/components/ui/icons";
 import { cn } from "@/lib/cn";
 import { aiAvailable } from "@/server/ai";
-import { imageMode } from "@/server/ai-gateway";
+import { lensAvailable } from "@/server/lens";
 
 export const metadata = { title: "Add clothing" };
+
+// Saving a piece picked from "Find it online" fetches the shop's photo first.
+export const maxDuration = 60;
 
 export default async function AddPage({
   params,
@@ -17,8 +20,7 @@ export default async function AddPage({
 }) {
   const { slug } = await params;
   const { mode } = await searchParams;
-  const canExtract = imageMode() !== null;
-  const outfit = canExtract && mode === "outfit";
+  const outfit = mode === "outfit";
   const tab = (active: boolean) =>
     cn("flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full text-[14px] font-semibold transition",
       active ? "bg-white text-burgundy shadow-soft" : "text-muted hover:text-burgundy");
@@ -33,18 +35,16 @@ export default async function AddPage({
       </div>
       <p className="mb-5 mt-1 text-[15px] text-muted">Adding to {slug} closet.</p>
 
-      {canExtract && (
-        <nav aria-label="How to add" className="mb-6 flex gap-1 rounded-full bg-[var(--accent-soft)] p-1">
-          <Link href={`/closet/${slug}/add`} replace className={tab(!outfit)} aria-current={!outfit ? "page" : undefined}>
-            One item
-          </Link>
-          <Link href={`/closet/${slug}/add?mode=outfit`} replace className={tab(outfit)} aria-current={outfit ? "page" : undefined}>
-            <IconSparkle className="size-4" /> From an outfit photo
-          </Link>
-        </nav>
-      )}
+      <nav aria-label="How to add" className="mb-6 flex gap-1 rounded-full bg-[var(--accent-soft)] p-1">
+        <Link href={`/closet/${slug}/add`} replace className={tab(!outfit)} aria-current={!outfit ? "page" : undefined}>
+          One item
+        </Link>
+        <Link href={`/closet/${slug}/add?mode=outfit`} replace className={tab(outfit)} aria-current={outfit ? "page" : undefined}>
+          <IconSparkle className="size-4" /> From an outfit photo
+        </Link>
+      </nav>
 
-      {outfit ? <OutfitExtractor slug={slug} /> : <AddItemForm slug={slug} aiEnabled={aiAvailable()} />}
+      {outfit ? <OutfitExtractor slug={slug} lens={lensAvailable()} /> : <AddItemForm slug={slug} aiEnabled={aiAvailable()} />}
     </main>
   );
 }

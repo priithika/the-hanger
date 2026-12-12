@@ -1,31 +1,20 @@
 import "server-only";
 import { generateText } from "ai";
-import * as z from "zod/v4";
 import sharp from "sharp";
-import { Category } from "@/generated/prisma/enums";
-import { boxFromCorners, type Box } from "@/lib/outfit-crop";
-import { CATEGORY_RULE, askClaude, photoForModel } from "./ai";
-import { friendlyAiError, imageMode, textMode } from "./ai-gateway";
+import type { Category } from "@/generated/prisma/enums";
+import { photoForModel } from "./ai";
+import { friendlyAiError, imageMode } from "./ai-gateway";
 import { productShot } from "./cutout";
 
 /**
- * "Pull the clothes out of an outfit photo", in two steps the person controls:
- *
- * 1. findPieces: Claude lists each piece worn in the photo, with a box around it.
- * 2. renderPiece: an image model redraws one piece on its own as a clean
- *    product photo (hidden parts completed, person and background gone), which
- *    cutout.ts then turns into a transparent cutout for the closet.
- *
- * Nothing here saves anything: the person reviews the results and saves the
- * pieces they want as items through the normal item form actions.
+ * Optional AI product photo of a saved item (item page, only when AI Gateway
+ * is switched on): an image model redraws the piece on its own as a clean
+ * product photo (hidden parts completed, person and background gone), which
+ * cutout.ts then turns into a transparent cutout. The free, on-device cutout
+ * (lib/outfit-finder) is the default; this is an extra.
  */
 
-export const MAX_PIECES = 6;
-
-const CATEGORIES = Object.values(Category) as [Category, ...Category[]];
-
-export type Piece = {
-  id: string;
+export type PieceInput = {
   name: string;
   category: Category;
   subcategory: string;
@@ -33,92 +22,7 @@ export type Piece = {
   description: string;
   /** White, cream or another very pale piece: rendered on grey so the cutout keeps its edges. */
   light: boolean;
-  box: Box;
 };
-
-/** What the browser sends back to render one piece. Everything is re-checked. */
-export const pieceInput = z.object({
-  name: z.string().trim().min(1).max(80),
-  category: z.enum(CATEGORIES),
-  subcategory: z.string().trim().max(60).default(""),
-  colour: z.string().trim().max(60).default(""),
-  description: z.string().trim().max(300).default(""),
-  light: z.boolean().default(false),
-});
-export type PieceInput = z.infer<typeof pieceInput>;
-
-const PiecesSchema = z.object({
-  is_outfit_photo: z.boolean().describe("false if no wearable clothing or accessories are visible"),
-  pieces: z.array(
-    z.object({
-      name: z.string().describe("Short natural name, e.g. 'Blue floral midi dress'"),
-      category: z.enum(CATEGORIES),
-      subcategory: z.string().describe("Garment type, e.g. 'Midi dress', 'Sandals', 'Tote bag'"),
-      colour: z.string().describe("Main colour in plain words, e.g. 'Navy', 'Cream with blue stripes'"),
-      description: z.string().describe("One short sentence on fabric, pattern, cut and notable details"),
-      light: z.boolean().describe("true if the piece is white, cream, ivory, beige or another very pale colour"),
-      box: z
-        .object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })
-        .describe("The piece's bounding box in pixels of this image: x1,y1 top-left corner, x2,y2 bottom-right corner"),
-    }),
-  ),
-});
-
-const FIND_SYSTEM = `You catalogue clothing for a personal wardrobe app.
-The photo shows someone wearing an outfit, or clothes laid out. List every separate piece that could go in a wardrobe: garments, footwear, bags, hats, belts, scarves, sunglasses and clearly visible jewellery.
-Rules:
-- One entry per physical piece. A pair of shoes or a pair of earrings is one piece.
-- Skip pieces that are mostly hidden or too small to make out, and anything that isn't worn or carried (furniture, phones, scenery).
-- At most ${MAX_PIECES} pieces, most prominent first.
-- box: a tight box around the visible part of the piece, in pixels of this image.
-- ${CATEGORY_RULE}
-- Never guess a brand. Use British spelling ("colour", "grey"). Keep every value short.`;
-
-const short = (v: string, max: number) => v.trim().replace(/\s+/g, " ").slice(0, max);
-
-export async function findPieces(photo: Buffer): Promise<{ pieces: Piece[] } | { error: string }> {
-  const mode = textMode();
-  if (!mode) return { error: "AI isn't set up yet." };
-
-  let img: Awaited<ReturnType<typeof photoForModel>>;
-  try {
-    img = await photoForModel(photo, 1024);
-  } catch {
-    return { error: "That file isn't a supported image." };
-  }
-  if (mode === "fake") return { pieces: FAKE_PIECES };
-
-  const res = await askClaude({
-    system: FIND_SYSTEM,
-    jpeg: img.jpeg,
-    text: `This photo is ${img.width}×${img.height} pixels. List the pieces in it.`,
-    schema: PiecesSchema,
-    maxTokens: 4000,
-  });
-  if ("error" in res) return { error: res.error };
-  if ("refused" in res) return { error: "Couldn't read this photo. Try another one." };
-
-  const pieces: Piece[] = [];
-  for (const p of res.data.pieces) {
-    const box = boxFromCorners(p.box, img.width, img.height);
-    if (!box || !p.name.trim()) continue;
-    pieces.push({
-      id: crypto.randomUUID(),
-      name: short(p.name, 80),
-      category: p.category,
-      subcategory: short(p.subcategory, 60),
-      colour: short(p.colour, 60),
-      description: short(p.description, 300),
-      light: p.light,
-      box,
-    });
-    if (pieces.length === MAX_PIECES) break;
-  }
-  if (!res.data.is_outfit_photo || pieces.length === 0) {
-    return { error: "Couldn't spot any clothes in this photo. Try one where the outfit is clearly visible." };
-  }
-  return { pieces };
-}
 
 function renderPrompt(p: PieceInput) {
   const what = [p.name, p.colour && `colour: ${p.colour}`, p.subcategory && `type: ${p.subcategory}`].filter(Boolean).join("; ");
@@ -147,7 +51,6 @@ function statusOf(e: unknown): number | undefined {
 
 /**
  * Redraws one piece as a product photo and cuts it out.
- * `photo` should already show the piece large (see cropRect in lib/outfit-crop).
  */
 export async function renderPiece(photo: Buffer, piece: PieceInput): Promise<{ image: Buffer; transparent: boolean } | { error: string }> {
   const mode = imageMode();
@@ -209,29 +112,6 @@ export async function renderPiece(photo: Buffer, piece: PieceInput): Promise<{ i
 }
 
 // ---- Fake mode (AI_FAKE=1, local tests only) -------------------------------
-
-const FAKE_PIECES: Piece[] = [
-  {
-    id: "fake-dress",
-    name: "Blue floral dress",
-    category: "DRESSES",
-    subcategory: "Midi dress",
-    colour: "Blue",
-    description: "Fake piece for local tests.",
-    light: false,
-    box: { x: 0.3, y: 0.2, w: 0.4, h: 0.55 },
-  },
-  {
-    id: "fake-shoes",
-    name: "White trainers",
-    category: "FOOTWEAR",
-    subcategory: "Trainers",
-    colour: "White",
-    description: "Fake piece for local tests.",
-    light: true,
-    box: { x: 0.35, y: 0.82, w: 0.3, h: 0.12 },
-  },
-];
 
 const FAKE_COLOURS: [RegExp, string][] = [
   [/navy/i, "#1F2A44"], [/blue/i, "#3B5BA9"], [/black/i, "#1E1E1E"], [/white|ivory/i, "#F7F7F2"],
