@@ -4,7 +4,6 @@ import { OutfitExtractor } from "@/components/closet/OutfitExtractor";
 import { IconBack, IconSparkle } from "@/components/ui/icons";
 import { cn } from "@/lib/cn";
 import { aiAvailable } from "@/server/ai";
-import { lensAvailable } from "@/server/lens";
 
 export const metadata = { title: "Add clothing" };
 
@@ -44,7 +43,7 @@ export default async function AddPage({
         </Link>
       </nav>
 
-      {outfit ? <OutfitExtractor slug={slug} lens={lensAvailable()} /> : <AddItemForm slug={slug} aiEnabled={aiAvailable()} />}
+      {outfit ? <OutfitExtractor slug={slug} /> : <AddItemForm slug={slug} aiEnabled={aiAvailable()} />}
     </main>
   );
 }

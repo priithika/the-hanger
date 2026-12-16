@@ -19,7 +19,7 @@ A shared digital wardrobe for two. One account, two completely separate closets 
 | Auth | In-app: bcrypt (12 rounds), random session tokens stored as SHA-256 hashes, httpOnly cookies, one-hour single-use reset tokens | Keeps users next to the data they own, so ownership checks live in one place |
 | Photos | `sharp` re-encodes every upload (validates, strips EXIF/GPS, auto-rotates, 1600px + 600px WebP). Storage adapter: local disk, a **private** Vercel Blob store (production) or a private Supabase Storage bucket | Photos are only served through `/api/files`, which checks the account |
 | Email | Resend (optional) | Reset links print to the server log in development |
-| Outfit photos | On-device clothes segmentation: `segformer_b2_clothes` (MIT, 8-bit ONNX, 29 MB) on `onnxruntime-web` in a Web Worker; optional Google Lens look-up through SerpApi | Free and private: the photo never leaves the phone, and a look-up sends only one piece's cutout |
+| Outfit photos | On-device clothes segmentation: `segformer_b2_clothes` (MIT, 8-bit ONNX, 29 MB) on `onnxruntime-web` in a Web Worker; "Search with Google Lens" and "Paste shop link" per piece | Free and private: the photo never leaves the phone; a Lens search sends only one piece's cutout, and only on tap |
 | AI | Claude (vision, structured output) via `@anthropic-ai/sdk`; product photos from Gemini image models via the AI SDK; both through Vercel AI Gateway | Optional extras, off until switched on; the app is complete without them |
 
 ## How closet separation is enforced
@@ -84,13 +84,11 @@ Production runs on Vercel (region `bom1`, Mumbai) with Supabase Postgres (`ap-so
 - **Model.** [`Xenova/segformer_b2_clothes`](https://huggingface.co/Xenova/segformer_b2_clothes) (MIT licence), the 8-bit ONNX file, 29 MB. `npm run build` first runs `scripts/web-assets.mjs`, which downloads the file pinned in `src/lib/outfit-finder/model.json` (exact commit, size and SHA-256 checked) into `public/models/`. The app then serves it from its own domain with a one-year immutable cache. On Vercel a failed download fails the build; locally it only warns, and the browser falls back to the same pinned file on Hugging Face. To change the model, change `model.json` (new file name, size and hash).
 - **In the browser.** `src/lib/outfit-finder/` runs the model with `onnxruntime-web` (WebAssembly, one thread) in a Web Worker, keeps the downloaded model in the Cache API (checked against the hash), and cuts each piece out with a feathered mask. The photo never leaves the phone. The pure image maths (finding pieces, cleaning masks, colours, names) is in `src/lib/garments.ts`.
 - **Coats.** The model has no label for coats: it calls a long coat a top, a dress and a skirt. `joinGarments` puts same-colour top, dress and skirt parts that touch (or meet at a belt) back together: a coat when trousers are also in the photo, otherwise a dress. A top and a skirt alone stay apart, since they are often a set.
-- **Find it online (optional).** With `SERPAPI_API_KEY` set, each piece gets a "Find it online" button. It sends only that piece's cutout (flattened onto white, under 480 KB) to Google Lens through [SerpApi](https://serpapi.com/google-lens-api) and shows the shop listings it finds; the person picks the one that is theirs or keeps their cutout. Picking one names the item after the listing, keeps the link and price in its notes, and puts the shop's photo first. Listings reach the browser with a signed, two-hour token, so the server only fetches photos a search returned, and only from public https hosts (size and type checked). SerpApi's free plan has 250 searches a month.
+- **Search with Google Lens.** Free, no key. Google Lens has no API, and Google refuses pictures posted to it from other sites, but it takes a picture by its address (`lens.google.com/uploadbyurl`). So the tap uploads that one cutout to `/api/lens-photo` (signed in, same site), which flattens it onto white and keeps it in storage under `lens/<expiry>-<uuid>.jpg` (Blob deletes it after a day). `/api/lens-photo/<name>` serves it without sign-in, for Google to fetch, for 10 minutes only. The browser opens the tab during the tap and points it at Lens once the upload is done (a link appears instead if the tab was blocked).
+- **Paste shop link.** Free, no key. Under each piece the person pastes the product page they found (shop apps' share text like "Check this out https://myntr.it/x" works too). `/api/shop-link` reads that page like a chat app's link preview: schema.org `Product` JSON-LD first, then Open Graph and `product:price` tags, for the name, photo, price, brand and shop. Only public https hosts are fetched (every redirect checked again, private addresses refused, 3 MB and 12 s at most), tracking parameters are dropped from the saved link. The person sees what was read before saving: the name fills in (unless they typed one), the brand and a note with title, shop, price and link are saved, and the shop's photo becomes the main photo (fetched on save, image types only, at least 300 px). When a shop won't answer, the link is still saved.
 
 | Variable | Effect |
 |---|---|
-| `SERPAPI_API_KEY` | Turns on "Find it online" (SerpApi dashboard > API key). Without it the button is hidden |
-| `LENS_COUNTRY` | Google country for listings (default `in`) |
-| `LENS_FAKE=1` | Canned listings for local tests (ignored on Vercel) |
 | `NEXT_PUBLIC_SEG_FAKE=1` | Build-time switch: a colour-matching stand-in for the model, for local tests |
 
 ### AI extras (optional)
@@ -139,6 +137,5 @@ The logo in `src/components/brand/Logo.tsx` is traced from the approved hand-dra
 ## Not done yet / needs configuration
 
 - `RESEND_API_KEY` for password reset emails in production
-- `SERPAPI_API_KEY` to turn on "Find it online"
 - AI extras: a card on the team's AI Gateway, then `AI_GATEWAY=1`
 - Login rate limiting (add at the edge, e.g. Vercel Firewall rule on `POST /login`)

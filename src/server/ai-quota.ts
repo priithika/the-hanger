@@ -3,13 +3,13 @@ import { db } from "@/lib/db";
 
 /**
  * Per-account daily allowance for paid calls. AI calls are billed to the app
- * owner's Vercel AI Gateway credits, online look-ups use the owner's SerpApi
- * searches, and sign-up is open, so each account gets a fixed number of calls
- * per UTC day. Counting happens in one atomic UPDATE, so parallel requests
- * can't overshoot the limit.
+ * owner's Vercel AI Gateway credits and sign-up is open, so each account gets
+ * a fixed number of calls per UTC day. Counting happens in one atomic UPDATE,
+ * so parallel requests can't overshoot the limit. ("Search with Google Lens"
+ * and shop links are free and don't count.)
  *
  * text:  detail suggestions (Claude)
- * image: AI product photos (image model) and "Find it online" (Google Lens via SerpApi)
+ * image: AI product photos (image model)
  */
 export const AI_DAILY_LIMITS = { text: 100, image: 30 } as const;
 export type AiUse = keyof typeof AI_DAILY_LIMITS;

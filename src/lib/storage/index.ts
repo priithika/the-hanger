@@ -8,16 +8,23 @@ import { del as blobDel, get as blobGet, put as blobPut } from "@vercel/blob";
  *  - STORAGE_DRIVER=local       files on disk (dev / single-server)
  *  - STORAGE_DRIVER=vercel-blob Vercel Blob, private store (production on Vercel)
  *  - STORAGE_DRIVER=supabase    Supabase Storage, private bucket
- * Keys always start with the account id: `<accountId>/<closetId>/<file>`.
- * Images are only ever served through /api/files, which checks that prefix.
+ * Wardrobe keys always start with the account id: `<accountId>/<closetId>/<file>`,
+ * and are only ever served through /api/files, which checks that prefix.
+ * The one exception is `lens/<expiry>-<uuid>.jpg`: a single cutout the person
+ * chose to search with Google Lens, served by /api/lens-photo for 10 minutes.
  */
 export type StoredObject =
   | { body: Buffer; contentType: string }
   | { stream: ReadableStream<Uint8Array>; contentType: string }
   | { redirect: string };
 
+export type PutOptions = {
+  /** Delete the object automatically after about this many days (Vercel Blob only; others keep it). */
+  ttlDays?: number;
+};
+
 export interface Storage {
-  put(key: string, body: Buffer, contentType: string): Promise<void>;
+  put(key: string, body: Buffer, contentType: string, opts?: PutOptions): Promise<void>;
   /** The bytes (or a stream of them), or a short-lived URL to redirect the browser to. */
   get(key: string): Promise<StoredObject | null>;
   remove(keys: string[]): Promise<void>;
@@ -38,7 +45,8 @@ class LocalStorage implements Storage {
   async get(key: string) {
     try {
       const body = await fs.readFile(this.file(key));
-      return { body, contentType: key.endsWith(".webp") ? "image/webp" : "application/octet-stream" };
+      const contentType = key.endsWith(".webp") ? "image/webp" : key.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
+      return { body, contentType };
     } catch {
       return null;
     }
@@ -83,13 +91,14 @@ class SupabaseStorage implements Storage {
 
 /** Private Vercel Blob store. Auth comes from BLOB_READ_WRITE_TOKEN (set when the store is connected). */
 class VercelBlobStorage implements Storage {
-  async put(key: string, body: Buffer, contentType: string) {
+  async put(key: string, body: Buffer, contentType: string, opts: PutOptions = {}) {
     await blobPut(key, body, {
       access: "private",
       contentType,
       addRandomSuffix: false,
       allowOverwrite: true,
       cacheControlMaxAge: 31536000,
+      ...(opts.ttlDays ? { ttlDays: opts.ttlDays } : {}),
     });
   }
   async get(key: string) {

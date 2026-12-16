@@ -9,39 +9,41 @@ import { CATEGORIES, categoryLabel } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { MAX_REQUEST_BYTES, compressImage, totalBytes } from "@/lib/compress";
 import { FinderError, MODEL_MB, disposeFinder, findPieces, type FoundPiece, type LoadProgress } from "@/lib/outfit-finder";
+import { listingNotes, type ShopListing } from "@/lib/shop-listing";
 import type { Category } from "@/generated/prisma/enums";
-import type { LensMatch } from "@/server/lens";
 import { createItemAction } from "@/app/closet/[slug]/items/actions";
 
+/** "Search with Google Lens" for one piece. "ready": the browser blocked the new tab, so show a link. */
 type Lens =
-  | { status: "searching" }
-  | { status: "done"; matches: LensMatch[] }
+  | { status: "opening" }
+  | { status: "opened" }
+  | { status: "ready"; url: string }
+  | { status: "error"; error: string };
+
+/** A shop link pasted for one piece. "read" is false when the shop wouldn't show its page. */
+type Shop =
+  | { status: "loading" }
+  | { status: "found"; listing: ShopListing; read: boolean }
   | { status: "error"; error: string };
 
 type Draft = FoundPiece & {
   url: string;
   selected: boolean;
-  /** The name we suggested, to put back when a shop match is unpicked. */
+  /** The name we suggested, to put back when a shop link is removed. */
   suggested: string;
   nameEdited: boolean;
   /** The category the finder gave: its type (e.g. "Skirt") only fits that category. */
   foundCategory: Category;
   lens?: Lens;
-  match?: LensMatch;
+  linkText: string;
+  shop?: Shop;
 };
+
+class ShownError extends Error {}
 
 type Photo = { hi: File; small: File; url: string };
 
 type Stage = "pick" | "finding" | "review" | "saving" | "done";
-
-/** A shop listing's title as an item name: without the shop's suffix, at most ~80 characters. */
-function nameFromTitle(title: string) {
-  let t = title.replace(/\s+/g, " ").trim();
-  t = t.split(/\s[|–—]\s|\s-\s(?=[^-]*$)/)[0].trim() || t;
-  if (t.length <= 80) return t;
-  const cut = t.slice(0, 80);
-  return cut.slice(0, Math.max(40, cut.lastIndexOf(" "))).trim();
-}
 
 function finderMessage(e: unknown) {
   if (e instanceof FinderError) {
@@ -55,11 +57,12 @@ function finderMessage(e: unknown) {
 /**
  * "From an outfit photo": the phone finds each piece in a photo of an outfit
  * and cuts it out (lib/outfit-finder, nothing uploaded). The person picks the
- * pieces they want, can look each one up online and pick the matching shop
- * listing, checks names and categories, and saves them as separate items.
- * Nothing is saved before the last step.
+ * pieces they want, can search each one with Google Lens and paste the shop's
+ * link (the app reads the name, price and photo from it for them to check),
+ * checks names and categories, and saves them as separate items. Nothing is
+ * saved before the last step.
  */
-export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean }) {
+export function OutfitExtractor({ slug }: { slug: string }) {
   const router = useRouter();
   const [stage, setStage] = useState<Stage>("pick");
   const [photo, setPhoto] = useState<Photo | null>(null);
@@ -136,33 +139,72 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
         suggested: f.name,
         nameEdited: false,
         foundCategory: f.category,
+        linkText: "",
       })),
     );
     setStage("review");
   }
 
-  async function search(piece: Draft) {
-    update(piece.id, { lens: { status: "searching" } });
-    const fd = new FormData();
-    fd.append("photo", new File([piece.cutout], "piece", { type: piece.cutout.type }));
-    let lensState: Lens;
-    try {
-      const res = await fetch("/api/lens", { method: "POST", body: fd });
-      const body = (await res.json().catch(() => null)) as { matches?: LensMatch[]; error?: string } | null;
-      lensState = res.ok && body?.matches
-        ? { status: "done", matches: body.matches }
-        : { status: "error", error: body?.error ?? "Online search isn't working right now. Try again." };
-    } catch {
-      lensState = { status: "error", error: "Couldn't reach the server. Check your connection and try again." };
+  async function openLens(piece: Draft) {
+    // Open the tab within the tap: browsers block tabs opened after a wait.
+    const tab = window.open("", "_blank");
+    if (tab) {
+      try {
+        tab.document.title = "Google Lens";
+        tab.document.body.style.cssText = "font:16px system-ui,sans-serif;color:#35272A;padding:24px";
+        tab.document.body.textContent = "Opening Google Lens…";
+      } catch {
+        // Nothing to show; Lens replaces it in a moment.
+      }
     }
-    update(piece.id, { lens: lensState });
+    update(piece.id, { lens: { status: "opening" } });
+    let next: Lens;
+    try {
+      const fd = new FormData();
+      fd.append("photo", new File([piece.cutout], "piece", { type: piece.cutout.type }));
+      const res = await fetch("/api/lens-photo", { method: "POST", body: fd });
+      const body = (await res.json().catch(() => null)) as { lens?: string; error?: string } | null;
+      if (!res.ok || !body?.lens) throw new ShownError(body?.error ?? "Couldn't open Google Lens. Try again.");
+      if (tab && !tab.closed) {
+        tab.opener = null;
+        tab.location.replace(body.lens);
+        next = { status: "opened" };
+      } else {
+        next = { status: "ready", url: body.lens };
+      }
+    } catch (e) {
+      tab?.close();
+      next = { status: "error", error: e instanceof ShownError ? e.message : "Couldn't reach the server. Check your connection and try again." };
+    }
+    update(piece.id, { lens: next });
   }
 
-  function choose(piece: Draft, match: LensMatch | undefined) {
+  async function lookUp(piece: Draft, text: string) {
+    const link = text.trim();
+    if (!link) return;
+    update(piece.id, { linkText: link, shop: { status: "loading" } });
+    let next: Shop;
+    try {
+      const res = await fetch("/api/shop-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ link }),
+      });
+      const body = (await res.json().catch(() => null)) as { listing?: ShopListing; read?: boolean; error?: string } | null;
+      next = res.ok && body?.listing
+        ? { status: "found", listing: body.listing, read: Boolean(body.read) }
+        : { status: "error", error: body?.error ?? "Couldn't read that link. Try again." };
+    } catch {
+      next = { status: "error", error: "Couldn't reach the server. Check your connection and try again." };
+    }
     update(piece.id, (p) => ({
-      match,
-      name: p.nameEdited ? p.name : match ? nameFromTitle(match.title) : p.suggested,
+      shop: next,
+      name: !p.nameEdited && next.status === "found" && next.listing.name ? next.listing.name : p.name,
     }));
+  }
+
+  function removeShop(piece: Draft) {
+    update(piece.id, (p) => ({ shop: undefined, linkText: "", name: p.nameEdited ? p.name : p.suggested }));
   }
 
   async function save() {
@@ -178,14 +220,15 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
     const saveNotes: string[] = [];
     for (const p of ready) {
       const fd = new FormData();
-      const m = p.match;
+      const shop = p.shop?.status === "found" ? p.shop : undefined;
       const fields: Record<string, string> = {
         name: p.name.trim(),
         category: p.category,
         subcategory: p.category === p.foundCategory ? p.subcategory : "",
         colour: p.colour,
-        description: m ? `Found online: ${m.title}\n${[m.source, m.price].filter(Boolean).join(" · ")}\n${m.link}` : "",
-        brand: "", size: "", season: "", occasion: "", style: "",
+        description: shop ? listingNotes(shop.listing) : "",
+        brand: shop?.listing.brand ?? "",
+        size: "", season: "", occasion: "", style: "",
       };
       Object.entries(fields).forEach(([k, v]) => fd.append(k, v));
       const ext = p.cutout.type === "image/png" ? "png" : "webp";
@@ -193,7 +236,7 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
       if (keepPhoto && totalBytes([...files, photo.small]) <= MAX_REQUEST_BYTES) files.push(photo.small);
       files.forEach((f) => fd.append("photos", f));
       fd.append("primary", "0");
-      if (m) fd.append("match", m.token);
+      if (shop?.read && shop.listing.image) fd.append("shopPhoto", shop.listing.image);
       let res: Awaited<ReturnType<typeof createItemAction>>;
       try {
         res = await createItemAction(slug, fd);
@@ -224,7 +267,7 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
   }
 
   const chosen = pieces.filter((p) => p.selected);
-  const searching = pieces.some((p) => p.lens?.status === "searching");
+  const reading = pieces.some((p) => p.shop?.status === "loading");
   const pct = progress ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : null;
 
   return (
@@ -240,7 +283,7 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
             </p>
             <p className="mt-1 text-[14px] leading-relaxed text-muted">
               Pick a photo where the outfit is clearly visible. Your phone finds each piece and cuts it out, right on the
-              device: nothing is uploaded until you save.{lens && " You can also look each piece up online and pick the shop listing that matches."}
+              device: nothing is uploaded until you save. You can also search each piece with Google Lens and add the shop&apos;s link.
             </p>
             <p className="mt-2 text-[12px] text-muted">The first time, this downloads the clothes finder ({MODEL_MB} MB).</p>
           </div>
@@ -346,59 +389,57 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
                   </div>
                 </div>
 
-                {lens && p.selected && (
-                  <div className="mt-3 border-t border-line pt-3">
-                    {!p.lens && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <Button size="sm" variant="soft" disabled={stage === "saving"} onClick={() => search(p)}>
-                          <IconSearch className="size-4" /> Find it online
+                {p.selected && (
+                  <div className="mt-3 space-y-2 border-t border-line pt-3">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <Button size="sm" variant="soft" disabled={stage === "saving"} loading={p.lens?.status === "opening"}
+                        onClick={() => openLens(p)}>
+                        <IconSearch className="size-4" /> Search with Google Lens
+                      </Button>
+                      {p.lens?.status === "ready" && (
+                        <a href={p.lens.url} target="_blank" rel="noopener noreferrer"
+                          className="text-[13px] font-semibold text-burgundy hover:underline">
+                          Open Google Lens ↗
+                        </a>
+                      )}
+                    </div>
+                    {p.lens?.status === "error" ? (
+                      <p className="text-[13px] text-danger">{p.lens.error}</p>
+                    ) : (
+                      <p className="text-[12px] leading-snug text-muted">
+                        Sends only this cutout to Google. Found it? Copy the shop page&apos;s link and paste it here.
+                      </p>
+                    )}
+
+                    {p.shop?.status !== "found" && (
+                      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); lookUp(p, p.linkText); }}>
+                        <label className="min-w-0 flex-1">
+                          <span className="sr-only">Shop link for {p.name}</span>
+                          <Input value={p.linkText} placeholder="Paste the shop link" inputMode="url" autoComplete="off"
+                            autoCapitalize="off" spellCheck={false} enterKeyHint="go"
+                            disabled={stage === "saving" || p.shop?.status === "loading"}
+                            onChange={(e) => update(p.id, { linkText: e.target.value })}
+                            onPaste={(e) => {
+                              const text = e.clipboardData.getData("text");
+                              if (text.trim()) {
+                                e.preventDefault();
+                                lookUp(p, text);
+                              }
+                            }}
+                            className="h-10 text-[14px]" />
+                        </label>
+                        <Button type="submit" size="sm" variant="secondary" className="h-10 shrink-0"
+                          loading={p.shop?.status === "loading"} disabled={stage === "saving" || !p.linkText.trim()}>
+                          Add
                         </Button>
-                        <span className="text-[12px] text-muted">Sends only this cutout to Google Lens.</span>
-                      </div>
+                      </form>
                     )}
-                    {p.lens?.status === "searching" && (
-                      <p className="animate-pulse text-[13px] font-semibold text-burgundy" role="status">Looking for shop listings…</p>
+                    {p.shop?.status === "loading" && (
+                      <p className="animate-pulse text-[13px] font-semibold text-burgundy" role="status">Reading the shop page…</p>
                     )}
-                    {p.lens?.status === "error" && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-[13px] text-danger">{p.lens.error}</p>
-                        <Button size="sm" variant="ghost" disabled={stage === "saving"} onClick={() => search(p)}>Try again</Button>
-                      </div>
-                    )}
-                    {p.lens?.status === "done" && p.lens.matches.length === 0 && (
-                      <p className="text-[13px] text-muted">No shop listings found. Your cutout will be the photo.</p>
-                    )}
-                    {p.lens?.status === "done" && p.lens.matches.length > 0 && (
-                      <>
-                        <p className="text-[13px] text-ink">Is one of these yours? Pick it, or keep your cutout.</p>
-                        <div className="no-scrollbar -mx-3 mt-2 flex gap-2 overflow-x-auto px-3 pb-1" role="group" aria-label="Shop listings">
-                          <button type="button" aria-pressed={!p.match} disabled={stage === "saving"} onClick={() => choose(p, undefined)}
-                            className={cn("w-24 shrink-0 rounded-2xl p-1 text-left ring-1 transition", !p.match ? "ring-2 ring-burgundy" : "ring-line")}>
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={p.url} alt="" className="aspect-square w-full rounded-xl bg-[var(--accent-soft)] object-contain" />
-                            <span className="mt-1 block px-1 text-[12px] font-semibold text-ink">My cutout</span>
-                          </button>
-                          {p.lens.matches.map((m) => (
-                            <button key={m.token} type="button" aria-pressed={p.match?.token === m.token} disabled={stage === "saving"}
-                              onClick={() => choose(p, m)}
-                              className={cn("w-28 shrink-0 rounded-2xl p-1 text-left ring-1 transition",
-                                p.match?.token === m.token ? "ring-2 ring-burgundy" : "ring-line")}>
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={m.thumbnail} alt="" referrerPolicy="no-referrer" loading="lazy"
-                                className="aspect-square w-full rounded-xl bg-white object-cover" />
-                              <span className="mt-1 line-clamp-2 block px-1 text-[12px] leading-tight text-ink">{m.title}</span>
-                              <span className="block truncate px-1 text-[12px] font-semibold text-burgundy">{m.price ?? m.source}</span>
-                              {m.price && <span className="block truncate px-1 text-[11px] text-muted">{m.source}</span>}
-                            </button>
-                          ))}
-                        </div>
-                        {p.match && (
-                          <a href={p.match.link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
-                            className="mt-2 inline-block text-[13px] font-semibold text-burgundy hover:underline">
-                            Check it at {p.match.source} ↗
-                          </a>
-                        )}
-                      </>
+                    {p.shop?.status === "error" && <p className="text-[13px] text-danger">{p.shop.error}</p>}
+                    {p.shop?.status === "found" && (
+                      <ShopCard listing={p.shop.listing} read={p.shop.read} disabled={stage === "saving"} onRemove={() => removeShop(p)} />
                     )}
                   </div>
                 )}
@@ -418,7 +459,7 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
           <FormMessage>{error}</FormMessage>
 
           <div className="pb-safe sticky bottom-20 z-20 md:bottom-4">
-            <Button block size="lg" onClick={save} loading={stage === "saving"} disabled={!chosen.length || searching}>
+            <Button block size="lg" onClick={save} loading={stage === "saving"} disabled={!chosen.length || reading}>
               {stage === "saving"
                 ? `Saving ${Math.min(savedCount + 1, chosen.length)} of ${chosen.length}…`
                 : chosen.length === 1 ? "Save to closet" : `Save ${chosen.length} items to closet`}
@@ -438,6 +479,41 @@ export function OutfitExtractor({ slug, lens }: { slug: string; lens: boolean })
       )}
 
       {stage === "pick" && <FormMessage>{error}</FormMessage>}
+    </div>
+  );
+}
+
+/** The shop page a person linked, as the app read it, for them to check before saving. */
+function ShopCard({ listing: l, read, disabled, onRemove }: { listing: ShopListing; read: boolean; disabled: boolean; onRemove: () => void }) {
+  const [imageOk, setImageOk] = useState(true);
+  return (
+    <div className="flex gap-3 rounded-2xl bg-[var(--accent-soft)] p-2 ring-1 ring-line">
+      {read && l.image && imageOk && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={l.image} alt="" referrerPolicy="no-referrer" onError={() => setImageOk(false)}
+          className="size-20 shrink-0 rounded-xl bg-white object-cover" />
+      )}
+      <div className="min-w-0 flex-1 py-0.5">
+        {read ? (
+          <>
+            <p className="line-clamp-2 text-[13px] font-semibold leading-snug text-ink">{l.title ?? l.source}</p>
+            <p className="mt-0.5 truncate text-[13px] text-burgundy">{[l.price, l.source].filter(Boolean).join(" · ")}</p>
+            {l.image && <p className="mt-0.5 text-[12px] leading-snug text-muted">The shop&apos;s photo becomes the main photo. Your cutout stays too.</p>}
+          </>
+        ) : (
+          <p className="text-[13px] leading-snug text-ink">
+            {l.source} didn&apos;t let the app read that page, so there&apos;s no name or photo. The link will still be saved with the item.
+          </p>
+        )}
+        <div className="mt-1 flex gap-4">
+          <a href={l.link} target="_blank" rel="noopener noreferrer" className="text-[13px] font-semibold text-burgundy hover:underline">
+            Open page ↗
+          </a>
+          <button type="button" disabled={disabled} onClick={onRemove} className="text-[13px] font-semibold text-muted hover:text-ink">
+            Remove
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

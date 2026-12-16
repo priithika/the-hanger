@@ -6,7 +6,7 @@ import {
   addImages, addPrimaryImage, createItem, deleteItem, itemInput, removeImage, setArchived, setPrimaryImage, updateItem,
 } from "@/server/items";
 import { NotFoundError, ValidationError } from "@/server/errors";
-import { productImage } from "@/server/lens";
+import { shopPhoto } from "@/server/shop-link";
 
 export type ActionResult = { ok?: boolean; error?: string; id?: string; soft?: boolean; note?: string };
 
@@ -35,9 +35,9 @@ function fields(form: FormData) {
 const photos = (form: FormData) => form.getAll("photos").filter((f): f is File => f instanceof File && f.size > 0);
 
 /**
- * Saves a new item. With `match` (a shop listing the person picked in "Find
- * it online", signed by the server), the shop's photo is fetched and becomes
- * the main photo; if the shop won't hand it over, the item is still saved and
+ * Saves a new item. With `shopPhoto` (the photo address from a shop link the
+ * person pasted and approved), the shop's photo is fetched and becomes the
+ * main photo; if the shop won't hand it over, the item is still saved and
  * `note` says so.
  */
 export async function createItemAction(slug: string, form: FormData): Promise<ActionResult> {
@@ -48,12 +48,11 @@ export async function createItemAction(slug: string, form: FormData): Promise<Ac
   let files = photos(form);
   let primary = Number(form.get("primary") ?? 0);
   let note: string | undefined;
-  const match = form.get("match");
-  if (typeof match === "string" && match) {
-    const found = await productImage(match);
-    if (!found) return { error: "That shop listing has expired. Look it up online again." };
-    if (found.file) {
-      files = [found.file, ...files];
+  const shopImage = form.get("shopPhoto");
+  if (typeof shopImage === "string" && shopImage) {
+    const file = await shopPhoto(shopImage);
+    if (file) {
+      files = [file, ...files];
       primary = 0;
     } else {
       note = "Couldn't get the shop's photo, so your cutout is the main photo.";
