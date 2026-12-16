@@ -502,7 +502,8 @@ function ShopCard({ listing: l, read, disabled, onRemove }: { listing: ShopListi
           </>
         ) : (
           <p className="text-[13px] leading-snug text-ink">
-            {l.source} didn&apos;t let the app read that page, so there&apos;s no name or photo. The link will still be saved with the item.
+            {l.source} didn&apos;t let the app read that page, so there&apos;s no photo
+            {l.name ? " and the name comes from the link" : " or name"}. The link will still be saved with the item.
           </p>
         )}
         <div className="mt-1 flex gap-4">

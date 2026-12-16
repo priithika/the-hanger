@@ -2,10 +2,10 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { firstLink, listingNotes, nameFromTitle } from "@/lib/shop-listing";
+import { firstLink, listingNotes, nameFromLink, nameFromTitle } from "@/lib/shop-listing";
 import { LENS_PHOTO_TTL_MS, lensJpeg, lensLink, lensPhoto } from "@/server/lens-photo";
 import { fetchPublic, privateAddress, safeUrl } from "@/server/safe-fetch";
-import { formatPrice, lookUpShopLink, parseProductPage, priceNumber, shopPhoto, tidyLink } from "@/server/shop-link";
+import { formatPrice, lookUpShopLink, notProductTitle, parseProductPage, priceNumber, shopPhoto, tidyLink } from "@/server/shop-link";
 
 // Every name resolves to a public address, except ones that say "intranet-ip".
 vi.mock("node:dns/promises", () => ({
@@ -33,6 +33,23 @@ describe("pasted links", () => {
     expect(nameFromTitle("Wool Blend Coat – Navy")).toBe("Wool Blend Coat");
     const long = nameFromTitle("Very ".repeat(30) + "long title");
     expect(long.length).toBeLessThanOrEqual(80);
+  });
+
+  it("names an item from the words in its link", () => {
+    expect(nameFromLink("https://www.myntra.com/coats/roadster/roadster-women-navy-blue-solid-overcoat/12345678/buy")).toBe(
+      "Roadster Women Navy Blue Solid Overcoat",
+    );
+    expect(nameFromLink("https://www.amazon.in/Allen-Solly-Regular-Trousers-ASTFQBOFT11084_Maroon_34/dp/B0TEST1234")).toBe(
+      "Allen Solly Regular Trousers Maroon",
+    );
+    expect(nameFromLink("https://www.zara.com/in/en/regular-fit-wool-coat-p05070100.html")).toBe("Regular Fit Wool Coat");
+    expect(nameFromLink("https://www.flipkart.com/athena-wool-solid-coat/p/itmd7be30f124706")).toBe("Athena Wool Solid Coat");
+    expect(nameFromLink("https://www.ajio.com/fabindia-women-shawl-with-fringes/p/702745822_mustard")).toBe("Fabindia Women Shawl with Fringes");
+    expect(nameFromLink("https://shop.example/collections/winter-sale/products/cheetah-scarf-red-white")).toBe("Cheetah Scarf Red White");
+    for (const link of ["https://www2.hm.com/en_in/productpage.1323879001.html", "https://www.amazon.in/dp/B0TEST1234", "https://myntr.it/AbC12", "not a link"]) {
+      expect(nameFromLink(link), link).toBeUndefined();
+    }
+    expect(nameFromLink(`https://shop.example/${"wool-".repeat(30)}coat`)!.length).toBeLessThanOrEqual(80);
   });
 
   it("writes the item's note from a listing", () => {
@@ -174,6 +191,35 @@ describe("looking up a pasted link", () => {
     expect(await lookUpShopLink("https://www.shop.example/p/9?utm_medium=x")).toEqual({
       read: false,
       listing: { link: "https://www.shop.example/p/9", source: "shop.example" },
+    });
+  });
+
+  it("names the item from its link when the shop won't let the page be read", async () => {
+    fetchMock.mockResolvedValue(new Response("Access denied", { status: 403, headers: { "Content-Type": "text/html" } }));
+    expect(await lookUpShopLink("https://www.myntra.com/coats/roadster/roadster-women-navy-blue-solid-overcoat/12345678/buy")).toEqual({
+      read: false,
+      listing: {
+        link: "https://www.myntra.com/coats/roadster/roadster-women-navy-blue-solid-overcoat/12345678/buy",
+        source: "myntra.com",
+        name: "Roadster Women Navy Blue Solid Overcoat",
+      },
+    });
+  });
+
+  it("doesn't take a robot check or the shop's own name for the product", async () => {
+    expect(notProductTitle("Amazon.in", undefined, "www.amazon.in")).toBe(true);
+    expect(notProductTitle("Robot Check", undefined, "www.amazon.in")).toBe(true);
+    expect(notProductTitle("Just a moment...", undefined, "shop.example")).toBe(true);
+    expect(notProductTitle("Shop", "Shop", "www.shop.example")).toBe(true);
+    expect(notProductTitle("Navy Wool Coat", "Shop", "www.shop.example")).toBe(false);
+    fetchMock.mockResolvedValue(new Response("<title>Robot Check</title>", { headers: { "Content-Type": "text/html" } }));
+    expect(await lookUpShopLink("https://www.amazon.in/Allen-Solly-Regular-Trousers-ASTFQBOFT11084_Maroon_34/dp/B0TEST1234")).toEqual({
+      read: false,
+      listing: {
+        link: "https://www.amazon.in/Allen-Solly-Regular-Trousers-ASTFQBOFT11084_Maroon_34/dp/B0TEST1234",
+        source: "amazon.in",
+        name: "Allen Solly Regular Trousers Maroon",
+      },
     });
   });
 

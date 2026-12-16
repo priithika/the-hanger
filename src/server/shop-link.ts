@@ -1,6 +1,6 @@
 import "server-only";
 import sharp from "sharp";
-import { firstLink, nameFromTitle, type ShopListing } from "@/lib/shop-listing";
+import { firstLink, nameFromLink, nameFromTitle, type ShopListing } from "@/lib/shop-listing";
 import { fetchImage, fetchPublic, httpsAddress } from "@/server/safe-fetch";
 
 /**
@@ -228,22 +228,38 @@ export async function lookUpShopLink(text: string): Promise<LookUp> {
   });
   if (!page.ok) {
     console.warn("[shop-link] couldn't read %s: %s %s", start.host, page.reason, page.status ?? "");
-    return { listing: { link: tidyLink(start), source: siteOf(start.hostname) }, read: false };
+    return { listing: { link: tidyLink(start), source: siteOf(start.hostname), name: nameFromLink(start.href) }, read: false };
   }
 
   const facts = parseProductPage(decodeHtml(page.body, page.contentType), page.url);
+  // A "robot check" or bare home page is not the product: keep only the link then.
+  const title = facts.title && !notProductTitle(facts.title, facts.site, page.url.hostname) ? facts.title : undefined;
+  if (!title && !facts.image) {
+    console.warn("[shop-link] no product on %s", page.url.host);
+    return { listing: { link: tidyLink(start), source: facts.site ?? siteOf(start.hostname), name: nameFromLink(start.href) }, read: false };
+  }
   const canonical = facts.canonical ? new URL(facts.canonical) : null;
   const link = canonical && sameShop(canonical.hostname, page.url.hostname) ? canonical : page.url;
   const listing: ShopListing = {
     link: tidyLink(link),
     source: facts.site ?? siteOf(page.url.hostname),
-    title: facts.title,
-    name: facts.title ? nameFromTitle(facts.title) : undefined,
+    title,
+    name: title ? nameFromTitle(title) : nameFromLink(link.href),
     price: facts.price,
     brand: facts.brand,
     image: facts.image,
   };
-  return { listing, read: Boolean(facts.title || facts.image) };
+  return { listing, read: true };
+}
+
+/** A page title that names no product: a bot check, an error, or just the shop. */
+export function notProductTitle(title: string, site: string | undefined, host: string): boolean {
+  const plain = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const t = plain(title);
+  if (!t) return true;
+  if (/^(access denied|just a moment|attention required|robot check|are you a (human|robot)|captcha|security check|verify(ing)? you|page not found|not found|forbidden|error|sorry|oops)\b/.test(t)) return true;
+  const shop = host.replace(/^(www\d?|m)\./, "");
+  return [site, shop, shop.split(".")[0]].some((n) => n && plain(n) === t);
 }
 
 // ---- the shop's photo, when the item is saved ------------------------------------------
