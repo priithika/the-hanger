@@ -263,6 +263,15 @@ describe("looking up a pasted link", () => {
     expect(await shopPhoto("https://img.shop.example/page.html")).toBeNull();
     expect(await shopPhoto("http://img.shop.example/big.jpg")).toBeNull();
   });
+
+  it("takes an AVIF shop photo, as Shopify's image servers send", async () => {
+    const avif = await sharp({ create: { width: 600, height: 800, channels: 3, background: "#7fb7c9" } }).avif().toBuffer();
+    fetchMock.mockResolvedValue(new Response(new Uint8Array(avif), { headers: { "Content-Type": "image/avif" } }));
+    const file = await shopPhoto("https://shop.example/cdn/shop/files/scarf.jpg?v=1");
+    expect(file?.type).toBe("image/avif");
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("accept")).not.toContain("avif");
+    expect((await sharp(Buffer.from(await file!.arrayBuffer())).webp().toBuffer()).length).toBeGreaterThan(0);
+  });
 });
 
 describe("Search with Google Lens", () => {

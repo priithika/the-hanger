@@ -149,7 +149,8 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 /** A public photo's bytes, or null when it isn't one or can't be had. */
 export async function fetchImage(raw: string): Promise<Buffer | null> {
   const res = await fetchPublic(raw, {
-    accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+    // No AVIF asked for: shops' image servers then send WebP or JPEG (AVIF still works if sent).
+    accept: "image/webp,image/jpeg,image/png,image/*;q=0.8",
     wants: (t) => t.startsWith("image/"),
     maxBytes: MAX_IMAGE_BYTES,
   });

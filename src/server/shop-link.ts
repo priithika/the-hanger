@@ -271,15 +271,31 @@ const MIN_IMAGE_SIDE = 300;
  * null when it can't be had (shops often refuse; then the cutout stays the
  * main photo).
  */
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+};
+
 export async function shopPhoto(url: string): Promise<File | null> {
   if (url.length > 2048) return null;
   try {
     const bytes = await fetchImage(url);
-    if (!bytes) return null;
+    if (!bytes) {
+      console.warn("[shop-link] couldn't fetch the shop photo from %s", hostOf(url));
+      return null;
+    }
     const meta = await sharp(bytes).metadata();
-    const usable = ["jpeg", "png", "webp", "avif", "gif"].includes(meta.format ?? "");
-    if (!usable || !meta.width || !meta.height || Math.min(meta.width, meta.height) < MIN_IMAGE_SIDE) return null;
-    return new File([new Uint8Array(bytes)], "shop-photo", { type: `image/${meta.format ?? "jpeg"}` });
+    // sharp calls AVIF "heif" (compressed with AV1). HEIC (HEVC) can't be decoded here.
+    const avif = meta.format === "heif" && meta.compression === "av1";
+    const usable = avif || ["jpeg", "png", "webp", "gif"].includes(meta.format ?? "");
+    if (!usable || !meta.width || !meta.height || Math.min(meta.width, meta.height) < MIN_IMAGE_SIDE) {
+      console.warn("[shop-link] shop photo from %s not usable: %s %s %sx%s", hostOf(url), meta.format, meta.compression ?? "", meta.width, meta.height);
+      return null;
+    }
+    return new File([new Uint8Array(bytes)], "shop-photo", { type: avif ? "image/avif" : `image/${meta.format}` });
   } catch (e) {
     console.warn("[shop-link] couldn't fetch the shop photo", e instanceof Error ? e.message : e);
     return null;
